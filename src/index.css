@@ -1,0 +1,258 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-abyss: #07111f;
+  --color-ocean: #0b1928;
+  --color-panel: #102235;
+  --color-tactical: #163b59;
+  --color-cyan: #36d5f2;
+  --color-ice: #8aeaff;
+  --color-ink: #e8f1f8;
+  --color-mute: #8499aa;
+  --color-danger: #ff5364;
+  --color-success: #45d6a0;
+  --color-warn: #ffbd59;
+  /* Hairlines: the single border colour, at rest and raised. */
+  --color-line: rgb(138 234 255 / 0.13);
+  --color-line-strong: rgb(138 234 255 / 0.32);
+
+  --font-sans: 'Saira Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+
+  --radius-cell: 2px;
+  --radius-control: 4px;
+  --radius-panel: 6px;
+
+  --shadow-panel: 0 18px 40px -22px rgb(0 0 0 / 0.75);
+  --shadow-lift: 0 10px 24px -10px rgb(0 0 0 / 0.7);
+
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --default-transition-duration: 160ms;
+  --default-transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --breakpoint-xs: 26rem;
+}
+
+/* Phones held sideways. */
+@custom-variant short (@media (max-height: 540px) and (min-aspect-ratio: 1/1));
+
+@layer base {
+  :root {
+    /* Width of the coordinate strip along a board. */
+    --gutter: 1.375rem;
+  }
+  html {
+    color-scheme: dark;
+    background: var(--color-abyss);
+    scrollbar-color: var(--color-tactical) transparent;
+    scrollbar-width: thin;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    min-height: 100dvh;
+    overflow-x: hidden;
+    background: var(--color-abyss);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: var(--color-cyan);
+    color: var(--color-abyss);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ice);
+    outline-offset: 2px;
+  }
+  button {
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  input {
+    caret-color: var(--color-cyan);
+  }
+}
+
+@utility display {
+  font-stretch: 125%;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1;
+}
+/* Darkness behind the interface, kept to where text stands so the sea stays open. */
+@utility shade-corners {
+  background:
+    radial-gradient(62% 62% at 0% 100%, rgb(7 17 31 / 0.92) 25%, transparent),
+    radial-gradient(48% 44% at 100% 100%, rgb(7 17 31 / 0.88) 20%, transparent);
+}
+@utility shade-bottom {
+  background: linear-gradient(to top, rgb(7 17 31 / 0.94) 30%, rgb(7 17 31 / 0.45) 52%, transparent 68%);
+}
+@utility data {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+/* The two halves of a match setup, side by side where there is room. */
+@utility setup {
+  display: grid;
+  gap: 1.5rem 2.5rem;
+  @media (width >= 64rem) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@utility panel {
+  background: color-mix(in srgb, var(--color-panel) 88%, transparent);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
+}
+
+/* ---------- Range input ---------- */
+.slider {
+  --fill: 50%;
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+}
+.slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--color-cyan) var(--fill), var(--color-tactical) var(--fill));
+}
+.slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--color-cyan) var(--fill), var(--color-tactical) var(--fill));
+}
+.slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 22px;
+  margin-top: -9px;
+  border-radius: 3px;
+  background: var(--color-ink);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.5);
+}
+.slider::-moz-range-thumb {
+  width: 12px;
+  height: 22px;
+  border: 0;
+  border-radius: 3px;
+  background: var(--color-ink);
+}
+
+/* ---------- Radar scope ---------- */
+@keyframes sweep {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.radar-sweep {
+  animation: sweep var(--sweep-duration, 5s) linear infinite;
+  background: conic-gradient(from 0deg, transparent 0 285deg, rgb(54 213 242 / 0.05) 290deg, rgb(54 213 242 / 0.42) 360deg);
+}
+/* A blip flares as the beam crosses its bearing, then decays. */
+@keyframes blip {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.5);
+  }
+  25% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0.35;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+.radar-blip {
+  opacity: 0.35;
+  transform: translate(-50%, -50%);
+  animation: blip var(--sweep-duration, 5s) linear infinite;
+}
+
+/* A lightning strike on the weather scope: it flares, then fades from memory. */
+@keyframes echo {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(3);
+  }
+  6% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+.strike-echo {
+  animation: echo 14s linear both;
+}
+
+/* ---------- Board ---------- */
+@keyframes mark-in {
+  from {
+    opacity: 0;
+    transform: scale(2.1);
+  }
+}
+.mark-in {
+  animation: mark-in 320ms var(--ease-out-expo);
+}
+@keyframes ember {
+  50% {
+    opacity: 0.55;
+  }
+}
+.ember {
+  animation: ember 1.9s ease-in-out infinite;
+}
+@keyframes reticle-lock {
+  from {
+    transform: scale(2.4) rotate(45deg);
+    opacity: 0;
+  }
+}
+.reticle-lock {
+  animation: reticle-lock 280ms var(--ease-out-expo);
+}
+@keyframes shake {
+  20% {
+    transform: translate(-5px, 2px);
+  }
+  40% {
+    transform: translate(4px, -3px);
+  }
+  60% {
+    transform: translate(-3px, -1px);
+  }
+  80% {
+    transform: translate(2px, 1px);
+  }
+}
+.shake {
+  animation: shake 340ms ease-out;
+}
+
+[data-effects='reduced'] :is(.radar-sweep, .radar-blip, .ember, .mark-in, .reticle-lock, .shake) {
+  animation: none;
+}
+[data-effects='reduced'] .radar-blip {
+  opacity: 0.9;
+}
