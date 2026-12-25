@@ -1,17 +1,20 @@
 import { randomInt, randomUUID } from 'node:crypto';
-import {
-  createMatch, fire, isFleetReady, opponentOf, viewFor, wasAttacked,
-  type CellIndex, type Match, type MatchRules, type Placement, type PlayerIndex,
-} from '../src/engine';
+import { opponentOf, type MatchRules, type PlayerIndex } from '../src/engine';
 import {
   CODE_ALPHABET, CODE_LENGTH, RETURN_MINUTES, readClientMessage,
-  type ClientMessage, type FiredShot, type Refusal, type RoomStage, type RoomView, type ServerMessage,
+  type ClientMessage, type FiredShot, type Refusal, type ServerMessage,
 } from '../src/online/protocol';
+import { choiceOf, isGone, isNewer, minutes, standingOf, viewOf, type Charter, type Seat, type Standing } from './room';
+import { BRISK, insist, readCopy, writeCopy, type Copy, type Store } from './store';
 
 /** A room nobody has acted in for this long is closed. */
 const IDLE_MINUTES = 60;
 const MAX_ROOMS = 1000;
-const minutes = (count: number) => count * 60_000;
+/** How often a server looks for news from an opponent connected to another one, in milliseconds. */
+const LOOK_EVERY = 1_000;
+/** Only every so many looks take in the seats held here, to see that their copies are still there. */
+const LOOK_AT_OWN = 10;
+const PLAYERS = [0, 1] as const;
 
 /** The server's end of one player's connection, whatever carries it. */
 export interface Link {
@@ -19,205 +22,249 @@ export interface Link {
   close(): void;
 }
 
-interface Seat {
-  readonly token: string;
-  readonly name: string;
-  /** Null while the connection is down. */
-  link: Link | null;
-  fleet: readonly Placement[];
-  ready: boolean;
-  /** Gives the seat up unless the player returns in time. */
-  absence?: ReturnType<typeof setTimeout>;
+/** A connection that holds a seat, and what its player has been shown so far. */
+interface Line {
+  readonly link: Link;
+  /** The seat as this connection took it. Once somebody else claims it, the line has no say any more. */
+  readonly seat: Pick<Seat, 'token' | 'claim'>;
+  welcomed: boolean;
+  round: number;
+  steps: number;
 }
 
-/**
- * Two seats and the one true state of their match. Players only ever receive `viewFor`,
- * so an opponent's ships never leave the server before they are sunk.
- */
+const holds = ({ seat }: Line, current: Seat | null) => current?.claim === seat.claim && current.token === seat.token;
+const dismiss = (link: Link, reason: Refusal) => {
+  link.send({ type: 'refused', reason });
+  link.close();
+};
+
+/** One server's copy of a room, together with the players connected to this server. */
 class Room {
-  readonly seats: [Seat | null, Seat | null] = [null, null];
-  private stage: RoomStage = 'lobby';
-  private match: Match | null = null;
-  /** A coin decides who fires first. After that the players take turns. */
-  private firstTurn = randomInt(2) as PlayerIndex;
-  /** Name of the player who last gave up a seat. */
-  private departed: string | null = null;
-  private idle?: ReturnType<typeof setTimeout>;
+  private readonly seats: [Seat | null, Seat | null] = [null, null];
+  private readonly lines: [Line | null, Line | null] = [null, null];
+  /** Seats whose player is connected here, until everybody has heard the last of it. Only their copies are written here. */
+  private readonly ours: [boolean, boolean];
+  /** Rings when an absent player's time runs out, or everybody's. */
+  private alarm?: ReturnType<typeof setTimeout>;
+  private readonly watch?: ReturnType<typeof setInterval>;
+  private looks = 0;
+  private looking = false;
+  /** Exchanges with the store, one after another, so that an old copy never overtakes a new one. */
+  private errands: Promise<boolean> = Promise.resolve(true);
 
   constructor(
-    readonly code: string,
-    private readonly rules: MatchRules,
-    private readonly onEmpty: () => void,
+    readonly charter: Charter,
+    isNew: boolean,
+    private readonly store: Store | null,
+    private readonly onClose: () => void,
   ) {
-    this.touch();
+    this.ours = [isNew, isNew];
+    if (store) this.watch = setInterval(() => void this.lookAround(), LOOK_EVERY);
   }
 
-  /** Seats a new player and returns where they sit, or null when both seats are taken. */
-  take(name: string, link: Link): PlayerIndex | null {
-    const index = this.seats[0] === null ? 0 : this.seats[1] === null ? 1 : null;
+  /** Everybody has left, or nobody has done anything for too long. */
+  get isOver(): boolean {
+    const now = Date.now();
+    return now >= this.idleEnd || this.seats.every((seat) => isGone(seat, now));
+  }
+
+  /** Where the owner of a token sits. */
+  find(token: string): PlayerIndex | null {
+    const now = Date.now();
+    return PLAYERS.find((index) => this.seats[index]?.token === token && !isGone(this.seats[index], now)) ?? null;
+  }
+
+  isEmpty(index: PlayerIndex): boolean {
+    return this.seats[index]?.state !== 'present';
+  }
+
+  /** Gives a free seat to a new player. Returns which one, or null when there is none. */
+  take(name: string): PlayerIndex | null {
+    const now = Date.now();
     // After a battle the empty seat belongs to the player who left it, so nobody new walks into the result.
-    if (index === null || this.stage === 'over') return null;
-    this.seats[index] = { token: randomUUID(), name: name || `Player ${index + 1}`, link, fleet: [], ready: false };
-    this.departed = null;
-    if (this.seats[opponentOf(index)]) this.stage = 'deploy';
-    this.touch();
+    if (this.standing(now).stage !== 'lobby') return null;
+    const index = isGone(this.seats[0], now) ? 0 : 1;
+    const other = this.seats[opponentOf(index)];
+    this.write(index, {
+      token: randomUUID(), name: name || `Player ${index + 1}`, state: 'present', since: now, acted: now,
+      claim: this.nextClaim(index, now), version: 0,
+      // A new opponent means a new round, so ships placed against the last one are taken back.
+      round: other ? other.round + 1 : 0, fleet: [], shots: [], again: false,
+    });
     return index;
   }
 
-  find(token: string): PlayerIndex | null {
-    const index = this.seats.findIndex((seat) => seat?.token === token);
-    return index < 0 ? null : (index as PlayerIndex);
+  /** Returns a seat to its owner. */
+  reclaim(index: PlayerIndex): void {
+    const now = Date.now();
+    this.write(index, { ...this.seats[index]!, state: 'present', since: now, claim: this.nextClaim(index, now), version: 0 });
   }
 
-  /** Hands a seat to its owner's new connection. */
-  reclaim(index: PlayerIndex, link: Link): void {
-    const seat = this.seats[index];
-    if (!seat) return;
-    clearTimeout(seat.absence);
-    const old = seat.link;
-    seat.link = link;
-    if (old) {
-      old.send({ type: 'refused', reason: 'replaced' });
-      old.close();
-    }
+  /** Puts a connection in the seat it has just claimed. It hears nothing before it is welcomed. */
+  connect(index: PlayerIndex, link: Link): void {
+    const old = this.lines[index];
+    this.lines[index] = { link, seat: this.seats[index]!, welcomed: false, round: 0, steps: 0 };
+    if (old) dismiss(old.link, 'replaced');
   }
 
-  /** Tells both players how things stand. `sync` names a player whose screen must start afresh. */
-  report(shot?: FiredShot, sync?: PlayerIndex): void {
-    this.seats.forEach((seat, i) => {
-      const index = i as PlayerIndex;
-      seat?.link?.send({
-        type: 'room',
-        room: this.viewOf(seat, index),
-        ...(shot ? { shot } : {}),
-        ...(sync === index ? { sync: true } : {}),
-      });
-    });
+  welcome(index: PlayerIndex, link: Link, origins: readonly string[]): void {
+    const line = this.lines[index];
+    if (line?.link !== link) return;
+    line.welcomed = true;
+    link.send({ type: 'seated', code: this.charter.code, token: this.seats[index]!.token, origins });
+    this.report(index);
   }
 
   handle(index: PlayerIndex, link: Link, message: ClientMessage): void {
     // Only the connection holding the seat may act: a replaced one can still have messages under way.
-    if (this.seats[index]?.link !== link) return;
-    this.touch();
-    switch (message.type) {
-      case 'deploy':
-        return this.deploy(index, message.fleet);
-      case 'fire':
-        return this.fire(index, message.cell);
-      case 'rematch':
-        return this.rematch(index);
-      case 'leave':
-        return this.vacate(index);
-      default:
-        // Taking a seat twice makes no sense; put the player's screen right and carry on.
-        return this.report(undefined, index);
-    }
+    if (this.lines[index]?.link !== link) return;
+    const now = Date.now();
+    const choice = choiceOf(message, index, this.charter, this.seats, now, this.standing(now));
+    // Whatever makes no sense right now comes from a screen that is out of step, so put that right.
+    if (!choice) return this.report(index);
+    if (message.type === 'leave') this.lines[index] = null;
+    this.change(index, { ...choice, acted: now });
   }
 
-  /** The connection dropped. The seat is kept for a while. */
-  lose(index: PlayerIndex, link: Link): void {
-    const seat = this.seats[index];
-    if (!seat || seat.link !== link) return;
-    seat.link = null;
-    seat.absence = setTimeout(() => this.vacate(index), minutes(RETURN_MINUTES));
-    this.report();
+  /** The connection ended. The seat is kept for a while, unless the player gave it up. */
+  async lose(index: PlayerIndex, link: Link): Promise<void> {
+    const line = this.lines[index];
+    if (line?.link === link) {
+      this.lines[index] = null;
+      if (this.store) {
+        // The player may already be back, connected to another server, which then has the last word.
+        this.ours[index] = false;
+        await insist(() => this.share(index));
+      }
+      if (holds(line, this.seats[index])) this.change(index, { state: 'away', since: Date.now() });
+    }
+    if (!this.store) return;
+    // The other servers may still have to hear of it, and of what the player did last.
+    await insist(() => this.share(index));
+    if (!this.lines[index]) this.ours[index] = false;
+  }
+
+  /**
+   * Brings this server and the store into step: takes in what is new there, passes on what is new here.
+   * Tells whether they are.
+   */
+  share(...indexes: readonly PlayerIndex[]): Promise<boolean> {
+    const { store, charter } = this;
+    if (!store) return this.errands;
+    const compare = async () => {
+      const copies: [Copy | null, Copy | null] = [null, null];
+      await Promise.all(indexes.map(async (index) => { copies[index] = await readCopy(store, charter.code, index); }));
+      this.learn(copies);
+      const behind = indexes.filter((index) => {
+        const own = this.seats[index];
+        const copy = copies[index];
+        return this.ours[index] && (!copy || (own && isNewer(own, copy.seat)));
+      });
+      await Promise.all(behind.map((index) => writeCopy(store, index, { charter, seat: this.seats[index] })));
+      // The store does not say when it fails, so whatever was written is read once more.
+      return behind.length === 0 && indexes.every((index) => copies[index] !== null);
+    };
+    return (this.errands = this.errands.then(() => insist(compare, BRISK)));
+  }
+
+  /** Takes in the seats as other servers left them, wherever theirs is the later word. */
+  learn(copies: readonly (Copy | null)[]): void {
+    let isNews = false;
+    for (const index of PLAYERS) {
+      const seat = copies[index]?.seat;
+      if (!seat || !isNewer(seat, this.seats[index])) continue;
+      const line = this.lines[index];
+      if (line && !holds(line, seat)) {
+        this.lines[index] = null;
+        dismiss(line.link, seat.token === this.seats[index]?.token ? 'replaced' : 'room-full');
+      }
+      this.seats[index] = seat;
+      this.ours[index] = false;
+      isNews = true;
+    }
+    if (isNews) this.report();
   }
 
   close(reason: Refusal): void {
-    clearTimeout(this.idle);
-    const seats = [...this.seats];
-    this.seats[0] = this.seats[1] = null;
-    for (const seat of seats) {
-      clearTimeout(seat?.absence);
-      seat?.link?.send({ type: 'refused', reason });
-      seat?.link?.close();
+    clearTimeout(this.alarm);
+    clearInterval(this.watch);
+    this.onClose();
+    for (const index of PLAYERS) {
+      const line = this.lines[index];
+      this.lines[index] = null;
+      if (line) dismiss(line.link, reason);
     }
-    this.onEmpty();
   }
 
-  private touch(): void {
-    clearTimeout(this.idle);
-    this.idle = setTimeout(() => this.close('closed'), minutes(IDLE_MINUTES));
+  private standing(now: number): Standing {
+    return standingOf(this.charter, this.seats, now);
   }
 
-  private viewOf(seat: Seat, index: PlayerIndex): RoomView {
-    const other = this.seats[opponentOf(index)];
-    return {
-      code: this.code,
-      stage: this.stage,
-      rules: this.rules,
-      seat: index,
-      name: seat.name,
-      ready: seat.ready,
-      fleet: seat.fleet,
-      rival: other
-        ? { name: other.name, state: other.link ? 'present' : 'away', ready: other.ready }
-        : this.departed === null ? null : { name: this.departed, state: 'gone', ready: false },
-      match: this.match && viewFor(this.match, index),
-    };
+  /** When the room closes unless somebody does something before. */
+  private get idleEnd(): number {
+    return Math.max(...this.seats.map((seat) => seat?.acted ?? 0)) + minutes(IDLE_MINUTES);
   }
 
-  private deploy(index: PlayerIndex, fleet: readonly Placement[]): void {
-    const seat = this.seats[index];
-    if (!seat || this.stage !== 'deploy' || seat.ready || !isFleetReady(fleet, this.rules)) return this.report(undefined, index);
-    seat.fleet = fleet;
-    seat.ready = true;
-    const [first, second] = this.seats;
-    if (first?.ready && second?.ready) {
-      this.match = createMatch([first.fleet, second.fleet], this.rules, this.firstTurn);
-      this.stage = 'battle';
-      first.ready = second.ready = false;
-    }
+  /** Later than any claim made before, even if another server's clock runs ahead. */
+  private nextClaim(index: PlayerIndex, now: number): number {
+    return Math.max(now, (this.seats[index]?.claim ?? 0) + 1);
+  }
+
+  private write(index: PlayerIndex, seat: Seat): void {
+    this.seats[index] = seat;
+    this.ours[index] = true;
+  }
+
+  private change(index: PlayerIndex, change: Partial<Seat>): void {
+    const seat = this.seats[index]!;
+    this.write(index, { ...seat, ...change, version: seat.version + 1 });
     this.report();
+    void this.share(index);
   }
 
-  private fire(index: PlayerIndex, cell: CellIndex): void {
-    const { match } = this;
-    if (this.stage !== 'battle' || match?.turn !== index || wasAttacked(match.boards[opponentOf(index)], cell)) {
-      return this.report(undefined, index);
-    }
-    const next = fire(match, cell);
-    this.match = next.match;
-    if (next.match.winner !== null) this.stage = 'over';
-    this.report({ ...next.shot, attacker: index });
+  /** Looks for news from other servers, as long as there is somebody here to tell. */
+  private async lookAround(): Promise<void> {
+    if (this.looking || !this.lines.some(Boolean)) return;
+    this.looking = true;
+    const all = this.looks++ % LOOK_AT_OWN === 0 || !(await this.errands);
+    await this.share(...PLAYERS.filter((index) => all || !this.lines[index]));
+    this.looking = false;
   }
 
-  private rematch(index: PlayerIndex): void {
-    const seat = this.seats[index];
-    const other = this.seats[opponentOf(index)];
-    if (!seat || !other || this.stage !== 'over') return this.report(undefined, index);
-    seat.ready = true;
-    if (other.ready) {
-      this.stage = 'deploy';
-      this.match = null;
-      this.firstTurn = opponentOf(this.firstTurn);
-      for (const player of [seat, other]) {
-        player.ready = false;
-        player.fleet = [];
-      }
-    }
-    this.report();
+  /** Tells the players here how things stand. `sync` names one whose screen must start afresh. */
+  private report(sync?: PlayerIndex): void {
+    if (this.isOver) return this.close('closed');
+    const now = Date.now();
+    const standing = this.standing(now);
+    for (const index of PLAYERS) this.tell(index, standing, now, index === sync);
+
+    const returns = this.seats.flatMap((seat) => (seat?.state === 'away' && !isGone(seat, now) ? [seat.since + minutes(RETURN_MINUTES)] : []));
+    clearTimeout(this.alarm);
+    this.alarm = setTimeout(() => this.report(), Math.min(this.idleEnd, ...returns) - now);
   }
 
-  /** A player gives up their seat. In battle that hands the opponent the win. */
-  private vacate(index: PlayerIndex): void {
-    const seat = this.seats[index];
-    const other = this.seats[opponentOf(index)];
-    if (!seat) return;
-    clearTimeout(seat.absence);
-    this.seats[index] = null;
-    this.departed = seat.name;
-    if (!other) return this.close('closed');
-    if (this.stage === 'battle' && this.match) {
-      this.match = { ...this.match, winner: opponentOf(index) };
-      this.stage = 'over';
-    } else if (this.stage === 'deploy') {
-      this.stage = 'lobby';
-      other.ready = false;
-      other.fleet = [];
-    }
-    this.report();
+  private tell(index: PlayerIndex, standing: Standing, now: number, sync: boolean): void {
+    const line = this.lines[index];
+    if (!line?.welcomed) return;
+    const { round, steps } = standing;
+    const say = (step?: number, shot?: FiredShot) => line.link.send({
+      type: 'room',
+      room: viewOf(index, this.charter, this.seats, now, standing, step),
+      ...(shot ? { shot } : {}),
+      ...(sync ? { sync: true } : {}),
+    });
+    // Several shots can come in together from another server. They are still shown one by one.
+    const seen = line.round === round ? line.steps : 0;
+    line.round = round;
+    line.steps = steps.length;
+    if (sync || seen >= steps.length) say();
+    else for (let step = seen; step < steps.length; step++) say(step, steps[step]!.shot);
   }
+}
+
+interface Place {
+  readonly room: Room;
+  readonly seat: PlayerIndex;
 }
 
 /** Every open room, and the way into them. Knows nothing about sockets. */
@@ -225,69 +272,52 @@ export class Rooms {
   private readonly rooms = new Map<string, Room>();
 
   /** `origins` lists addresses other computers can use to reach this server. */
-  constructor(private readonly origins: () => readonly string[] = () => []) {}
+  constructor(
+    private readonly origins: () => readonly string[] = () => [],
+    private readonly store: Store | null = null,
+  ) {}
 
   get size(): number {
     return this.rooms.size;
   }
 
   /** Serves one connection from its first message to its end. */
-  connect(link: Link): { receive(text: string): void; end(): void } {
-    let place: { room: Room; seat: PlayerIndex } | null = null;
+  connect(link: Link): { receive(text: string): void; end(): Promise<void> } {
+    const { store } = this;
+    let place: Place | null = null;
+    let entering: Promise<void> | null = null;
+    /** What the player says while the seat is still being looked for. */
+    const early: ClientMessage[] = [];
 
-    const refuse = (reason: Refusal) => {
-      link.send({ type: 'refused', reason });
-      link.close();
+    const act = ({ room, seat }: Place, message: ClientMessage) => {
+      room.handle(seat, link, message);
+      if (message.type === 'leave') link.close();
     };
-    const settle = (room: Room, seat: PlayerIndex) => {
-      place = { room, seat };
-      link.send({ type: 'seated', code: room.code, token: room.seats[seat]!.token, origins: this.origins() });
-      room.report(undefined, seat);
-    };
-    const enter = (message: ClientMessage) => {
-      switch (message.type) {
-        case 'create': {
-          const room = this.open(message.rules);
-          if (!room) return refuse('server-full');
-          return settle(room, room.take(message.name, link)!);
-        }
-        case 'join': {
-          const room = this.rooms.get(message.code);
-          if (!room) return refuse('unknown-room');
-          const old = message.token ? room.find(message.token) : null;
-          if (old !== null && room.seats[old]?.link === null) {
-            room.reclaim(old, link);
-            return settle(room, old);
-          }
-          const seat = room.take(message.name, link);
-          return seat === null ? refuse('room-full') : settle(room, seat);
-        }
-        case 'resume': {
-          const room = this.rooms.get(message.code);
-          const seat = room?.find(message.token) ?? null;
-          if (!room || seat === null) return refuse('closed');
-          room.reclaim(seat, link);
-          return settle(room, seat);
-        }
-        default:
-          return link.close();
-      }
+    const enter = async (first: ClientMessage) => {
+      if (store && 'code' in first) await this.fetch(store, first.code);
+      const found = this.admit(first);
+      if (!found) return link.close();
+      if (typeof found === 'string') return dismiss(link, found);
+      const { room, seat } = found;
+      room.connect(seat, link);
+      // The other servers hear of it first: the player's old connection may end the moment this one is welcome.
+      if (store) await insist(() => room.share(...PLAYERS));
+      room.welcome(seat, link, this.origins());
+      place = found;
+      for (const message of early) act(found, message);
     };
 
     return {
       receive: (text) => {
         const message = readClientMessage(text);
-        if (!message) return link.close();
-        if (!place) return enter(message);
-        place.room.handle(place.seat, link, message);
-        if (message.type === 'leave') {
-          place = null;
-          link.close();
-        }
+        if (!message) link.close();
+        else if (place) act(place, message);
+        else if (entering) early.push(message);
+        else entering = enter(message).catch(() => link.close());
       },
-      end: () => {
-        place?.room.lose(place.seat, link);
-        place = null;
+      end: async () => {
+        if (!place) await entering;
+        await place?.room.lose(place.seat, link);
       },
     };
   }
@@ -297,14 +327,63 @@ export class Rooms {
     for (const room of [...this.rooms.values()]) room.close('closed');
   }
 
+  /** Finds a seat for whoever is at the door, or a reason to turn them away. */
+  private admit(message: ClientMessage): Place | Refusal | null {
+    switch (message.type) {
+      case 'create': {
+        const room = this.open(message.rules);
+        return room ? { room, seat: room.take(message.name)! } : 'server-full';
+      }
+      case 'join': {
+        const room = this.rooms.get(message.code);
+        if (!room) return 'unknown-room';
+        const old = message.token ? room.find(message.token) : null;
+        if (old !== null && room.isEmpty(old)) {
+          room.reclaim(old);
+          return { room, seat: old };
+        }
+        const seat = room.take(message.name);
+        return seat === null ? 'room-full' : { room, seat };
+      }
+      case 'resume': {
+        const room = this.rooms.get(message.code);
+        const seat = room?.find(message.token) ?? null;
+        if (!room || seat === null) return 'closed';
+        room.reclaim(seat);
+        return { room, seat };
+      }
+      default:
+        return null;
+    }
+  }
+
   private open(rules: MatchRules): Room | null {
     if (this.rooms.size >= MAX_ROOMS) return null;
     let code: string;
     do {
       code = Array.from({ length: CODE_LENGTH }, () => CODE_ALPHABET[randomInt(CODE_ALPHABET.length)]).join('');
     } while (this.rooms.has(code));
-    const room = new Room(code, rules, () => this.rooms.delete(code));
+    return this.keep({ code, rules, opener: randomInt(2) as PlayerIndex }, true);
+  }
+
+  private keep(charter: Charter, isNew: boolean): Room {
+    const { code } = charter;
+    const room: Room = new Room(charter, isNew, this.store, () => {
+      if (this.rooms.get(code) === room) this.rooms.delete(code);
+    });
     this.rooms.set(code, room);
     return room;
+  }
+
+  /** Brings this server's copy of a room up to date, or gets one if there is such a room. */
+  private async fetch(store: Store, code: string): Promise<void> {
+    await insist(async () => {
+      const copies = await Promise.all(PLAYERS.map((index) => readCopy(store, code, index)));
+      const charter = copies.find((copy) => copy !== null)?.charter;
+      if (charter) (this.rooms.get(code) ?? this.keep(charter, false)).learn(copies);
+      return !copies.includes(null);
+    });
+    const room = this.rooms.get(code);
+    if (room?.isOver) room.close('closed');
   }
 }

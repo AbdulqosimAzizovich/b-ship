@@ -5,8 +5,8 @@ import {
 
 /* What browser and server say to each other. Both sides import this file, so it stays free of either. */
 
-/** Where the server listens for players. */
-export const SOCKET_PATH = '/ws';
+/** Where the server listens for players. Vercel runs the function in api/ws.js at this address. */
+export const SOCKET_PATH = '/api/ws';
 /** The server speaks at least this often, so silence means a dead connection. */
 export const BEAT_SECONDS = 15;
 /** How long a match waits for a player whose connection dropped. */
@@ -62,7 +62,8 @@ export type ServerMessage =
   | { readonly type: 'seated'; readonly code: string; readonly token: string; readonly origins: readonly string[] }
   | ({ readonly type: 'room' } & RoomUpdate)
   | { readonly type: 'refused'; readonly reason: Refusal }
-  | { readonly type: 'beat' };
+  /** `renew`: the host will cut this connection before long, so the browser should open the next one. */
+  | { readonly type: 'beat'; readonly renew?: true };
 
 export type ClientMessage =
   | { readonly type: 'create'; readonly name: string; readonly rules: MatchRules }

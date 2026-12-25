@@ -18,7 +18,7 @@ const port = Number(process.env.PORT) || 3000;
 let origins: string[] = [];
 
 const server = createServer(serveFolder(site));
-attachRooms(server, () => origins);
+attachRooms(server, { origins: () => origins });
 server.on('upgrade', (request, socket) => {
   if (request.url?.split('?')[0] !== SOCKET_PATH) socket.destroy();
 });

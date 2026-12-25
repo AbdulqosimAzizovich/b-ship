@@ -2,6 +2,8 @@
 
 A browser strategy game for one player against the computer, two players sharing a device, or two players on separate computers.
 
+**Play it: https://battle-ship-lime.vercel.app**
+
 - Ten ships on each side, in two fleets: ships of 1 to 4 cells, or ships of 2 to 5 cells
 - Online matches through a link or a five-character room code, with the server included
 - Three AI levels, from random fire to probability-based targeting
@@ -35,22 +37,29 @@ All three modes work at both addresses. Players on other computers need only a b
 
 ## Play online
 
-### On the same network
+### Over the internet
+
+1. Open https://battle-ship-lime.vercel.app and choose **Online Multiplayer**.
+2. Pick a fleet and select **Open the room**.
+3. Send the link to your opponent, or tell them the room code. The link opens the game with the code already filled in.
+
+A lost connection does no harm: the match waits three minutes for the player to come back.
+
+### On the same network, without the internet
 
 1. Run `npm run online` on one computer and leave it running during the match.
 2. In the game choose **Online Multiplayer**, pick a fleet and select **Open the room**.
-3. Send the link to your opponent, or tell them the room code. The link opens the game with the code already filled in. A code on its own goes into **Join a room**, at the second address above.
+3. Send the link to your opponent, or tell them the room code. A code on its own goes into **Join a room**, at the second address above.
 
 If the other computer cannot open the address, check that both are on the same network, and that the firewall of the first computer allows Node.js. Windows asks about this the first time.
 
-### Over the internet
+### On a site of your own
 
-The server has to be reachable from outside your network. There are two ways:
+**Vercel.** Import the repository there. `vercel.json` contains the settings, so nothing has to be filled in, and every push to the main branch updates the site. Vercel serves the pages as files and runs the server as a function.
 
-- **A tunnel**, for an occasional match. Keep `npm run online` running and start a tunnel in a second terminal, for example `cloudflared tunnel --url http://localhost:3000`. It prints a public `https` address. Both players open that address, so the invitation link contains it too. Anyone who knows the address can open the game while the tunnel runs.
-- **A Node.js host**, for a permanent address. Any service that runs Node.js and allows WebSockets will do. Build with `npm ci && npm run build` and start with `npm start`. The server listens on the port in the `PORT` variable, or on 3000.
+The free plan is meant for private use. It covers up to 180 hours a month with somebody online, and matches played at the same time count only once as long as one copy of the server handles them. Beyond the plan's limits Vercel pauses the site, as a rule for at least 30 days.
 
-Rooms live in the memory of one server process. A restart ends running matches, and several processes behind one address would not know each other's rooms.
+**Another host.** Any service that runs Node.js and allows WebSockets will do. Build with `npm ci && npm run build` and start with `npm start`. The server listens on the port in the `PORT` variable, or on 3000. It keeps its rooms in memory: a restart ends running matches, and several processes behind one address would not know each other's rooms.
 
 Hosting only the `dist/` folder as a static site is enough for the other two modes, but not for online matches.
 
@@ -87,7 +96,7 @@ One cycle lasts 96 seconds, with the calm from second 58 to 78. Victory shows th
 
 ## Stack
 
-React 19, TypeScript, Vite, Tailwind CSS 4, Framer Motion, Zustand, Three.js with React Three Fiber, Lucide icons and Vitest. The server is plain Node.js with the `ws` WebSocket library.
+React 19, TypeScript, Vite, Tailwind CSS 4, Framer Motion, Zustand, Three.js with React Three Fiber, Lucide icons and Vitest. The server is plain Node.js with the `ws` WebSocket library. On Vercel it also uses the Runtime Cache through `@vercel/functions`.
 
 ## More
 

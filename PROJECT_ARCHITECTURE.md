@@ -10,6 +10,7 @@ state, online              match flow, connection to the server
 engine/           fx, audio     pure rules   |   fire-and-forget output
 
 server/   ->  engine, online/protocol      referee for online matches
+api/      ->  server                       the same referee as a Vercel Function
 weather/  ->  scene, audio                 one clock for picture and sound
 ```
 
@@ -29,7 +30,8 @@ Dependencies point downwards. `engine/` imports nothing from React, the store, t
 | `src/fx` | Canvas for projectiles and impacts, and the event bus that drives it |
 | `src/audio` | Web Audio synthesis: game sounds, storm, thunder, music |
 | `src/index.css` | Design tokens and keyframes |
-| `server` | `rooms` (referee), `sockets` (WebSocket transport), `static` (the built game), `index` (start) |
+| `server` | `room` (what a room is made of), `rooms` (referee), `store` (memory shared by several servers), `sockets` (WebSocket transport), `static` (the built game), `index` and `vercel` (the two ways to start) |
+| `api` | Where Vercel looks for functions. `ws.js` passes on the built `server/vercel.ts` |
 
 ## Engine
 
@@ -91,22 +93,37 @@ gameStore                Rooms -> Room             gameStore
    |                        |                         |
 onlineStore              sockets.ts                onlineStore
    |                        |                         |
-Connection  <-- /ws -->  one Match     <-- /ws -->  Connection
+Connection <-- /api/ws --> two seats <-- /api/ws --> Connection
 ```
 
 **Protocol.** `protocol.ts` defines every message. Browsers send `create`, `join`, `resume`, `deploy`, `fire`, `rematch` and `leave`. The server answers with `seated`, `room`, `refused` and `beat`. A `room` message always carries the whole situation as that player may see it, so a lost message cannot leave two screens out of step.
 
-**Referee.** `Room` holds two seats and the only `Match`. It checks every action: the sender has to hold the seat, have the turn and pick an untouched cell, and a fleet has to be complete and legal. Whatever does not fit is answered with the current situation. `Rooms` hands out codes and knows nothing about sockets, which is why the tests can play complete matches against it in memory.
+**Referee.** A `Room` consists of two seats. Each records only its player's own choices: the fleet, the shots in order, the wish for a rematch. `standingOf` replays both records with the engine, and stage, turn and boards follow from that. Every action is checked: the sender has to hold the seat, have the turn and pick an untouched cell, and a fleet has to be complete and legal. Whatever does not fit is answered with the current situation. `Rooms` hands out codes and knows nothing about sockets, which is why the tests can play complete matches against it in memory.
 
 **Trust.** `readClientMessage` turns anything malformed into `null`, which closes the connection. Messages are limited to 4 KB and to 5 per second after a burst of 20.
 
 **Lost connections.** Each player holds a secret token for their seat. `Connection` notices silence, because the server speaks at least every 15 seconds, then calls back and presents the token. The seat is kept for three minutes. The tab's own storage keeps the token through a reload, and a copy in the browser lets a closed tab return through the invitation.
 
-**One port.** `server/index.ts` serves the built game and the WebSocket together, so the page always connects to the address it came from. The same rooms run inside the Vite development server through the `referee` plugin in `vite.config.ts`.
+**One address.** The page always connects to the address it came from. `server/index.ts` serves the built game and the WebSocket on one port. The same rooms run inside the Vite development server through the `referee` plugin in `vite.config.ts`.
 
 **Invitations.** The link uses the address the page was opened with. If that is `localhost`, it uses the network address reported by the server.
 
-Rooms live in memory. Nothing is stored on disk, and the server keeps no names or results once a room has closed.
+On a server of its own, rooms live in memory. Nothing is stored on disk, and no names or results are kept once a room has closed.
+
+### On Vercel
+
+There the server is a function, which changes two things.
+
+**Several servers.** Vercel starts and stops copies of the function as it likes, so two opponents can be connected to different ones. The copies share the seats through a `Store`, for which `server/vercel.ts` uses Vercel's Runtime Cache:
+
+- Each server keeps its own copy of the rooms its players are in. Once a second it looks for news about opponents connected elsewhere.
+- Only the server a player is connected to writes that player's seat. Because the match follows from the two seats, two servers never have to agree on anything else.
+- When a player connects again, the seat gets a later `claim`. The copy with the latest claim counts, so an old connection has no say any more.
+- The cache may fail or forget without saying so. Whatever is written is therefore read once more, and a seat that has gone missing is written again.
+
+Shared seats leave the cache two hours after their last change at the latest.
+
+**Five minutes.** Vercel cuts every connection after that time. From minute four, `sockets.ts` marks its beats with `renew`. `Connection` then opens a second line and changes over when no shot is in the air. The first line stays until the second is answered, so neither player notices.
 
 ## Rendering
 
@@ -152,5 +169,7 @@ The **Reduced** effects setting follows the system preference on first visit. It
 | Engine and AI | Placement, both fleets, attacks, turn order, win conditions, AI strength and fairness |
 | Match flow | `gameStore` in all three modes with fake timers. The online part plays against the real `Rooms` |
 | Server | Joining, reconnecting, leaving, rematches, illegal moves, limits, and that no message carries a hidden ship |
+| Several servers | Whole matches between servers that vanish at random and a shared memory that fails, without a lost or doubled shot |
+| Connection | Calling back after a cut, and the change to a new line |
 | Protocol and links | Malformed messages, room codes, invitation addresses |
 | Weather, sea and sound | No jumps in the weather, lightning below the limit for flashing content, an upright ship, thunder within range, `Pacer` on fast and slow machines |

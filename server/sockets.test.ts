@@ -1,31 +1,33 @@
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import type { ClientMessage, ServerMessage } from '../src/online/protocol';
-import { attachRooms } from './sockets';
+import { BEAT_SECONDS, SOCKET_PATH, type ClientMessage, type ServerMessage } from '../src/online/protocol';
+import { attachRooms, type Host } from './sockets';
 
 /* The rooms behind real connections. What happens inside a room is covered by rooms.test.ts. */
 
 let server: Server;
 const dialled: WebSocket[] = [];
-beforeEach(async () => {
+async function start(host: Host) {
   server = createServer((_, response) => response.end('page'));
-  attachRooms(server, () => ['http://192.168.1.5:3000']);
+  attachRooms(server, host);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-});
-afterEach(async () => {
+}
+async function stop() {
   for (const socket of dialled.splice(0)) socket.terminate();
   server.close();
   await once(server, 'close');
-});
+}
+beforeEach(() => start({ origins: () => ['http://192.168.1.5:3000'] }));
+afterEach(stop);
 
 const address = (scheme: string, path = '') => `${scheme}://127.0.0.1:${(server.address() as AddressInfo).port}${path}`;
 
 async function dial() {
-  const socket = new WebSocket(address('ws', '/ws'));
+  const socket = new WebSocket(address('ws', SOCKET_PATH));
   dialled.push(socket);
   const heard: ServerMessage[] = [];
   const closed = new Promise<number>((resolve) => socket.on('close', resolve));
@@ -60,7 +62,7 @@ it('brings two players together and notices when one is cut off', async () => {
 });
 
 it('leaves ordinary pages on the same port alone', async () => {
-  expect(await (await fetch(address('http', '/ws'))).text()).toBe('page');
+  expect(await (await fetch(address('http', SOCKET_PATH))).text()).toBe('page');
 });
 
 it('hangs up on floods, oversized and binary messages, and keeps serving everybody else', async () => {
@@ -72,4 +74,33 @@ it('hangs up on floods, oversized and binary messages, and keeps serving everybo
   expect(await Promise.all([flood.closed, large.closed, binary.closed])).toEqual([1008, 1009, 1008]);
   honest.say(create);
   expect((await honest.hear('seated')).origins).toEqual(['http://192.168.1.5:3000']);
+});
+
+it('asks for a new connection before the host would cut this one, then ends it in good order', async () => {
+  await stop();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  try {
+    const works: Promise<void>[] = [];
+    await start({ limit: 300, finish: (work) => works.push(work) });
+    const player = await dial();
+    player.say(create);
+    await player.hear('seated');
+    /** Seconds on the connection, and whether the browser was asked to renew it by then. */
+    const asked: number[] = [];
+    let seconds = 0;
+    while (player.socket.readyState === WebSocket.OPEN && seconds < 600) {
+      const before = player.heard.length;
+      vi.advanceTimersByTime(BEAT_SECONDS * 1000);
+      seconds += BEAT_SECONDS;
+      // Time for the beat to arrive and for the browser's sign of life to come back.
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      if (player.heard.slice(before).some((message) => message.type === 'beat' && message.renew)) asked.push(seconds);
+    }
+    expect(asked).toEqual([255, 270]);
+    expect([seconds, await player.closed]).toEqual([285, 1006]);
+    expect(works).toHaveLength(1);
+    await works[0];
+  } finally {
+    vi.useRealTimers();
+  }
 });

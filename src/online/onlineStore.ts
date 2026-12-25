@@ -83,6 +83,8 @@ export const useOnline = create<OnlineState>()((set, get) => {
         else set({ link: 'off', problem: 'unreachable' });
         return ticket !== null;
       },
+      // A shot on its way would vanish in mid-air.
+      quiet: () => ticket !== null && useGame.getState().strike === null,
     });
   };
 

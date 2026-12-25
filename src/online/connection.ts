@@ -4,6 +4,8 @@ import { BEAT_SECONDS, SOCKET_PATH, type ClientMessage, type ServerMessage } fro
 const ANSWER_LIMIT = 8_000;
 /** Longest silence when nothing was asked. The server beats more than twice within it. */
 const SILENCE_LIMIT = BEAT_SECONDS * 2_500;
+/** What was said on one line is known at the end of another after this long. */
+const SPREAD_TIME = 2_000;
 const RETRY_FIRST = 500;
 const RETRY_LONGEST = 5_000;
 
@@ -13,14 +15,27 @@ interface Handlers {
   message: (message: ServerMessage) => void;
   /** The line is down. Return true to keep calling back. */
   down: () => boolean;
+  /** Whether a fresh report of the whole room would go unnoticed right now. */
+  quiet: () => boolean;
 }
+
+const openLine = () => {
+  const { protocol, host } = window.location;
+  return new WebSocket(`${protocol === 'https:' ? 'wss' : 'ws'}://${host}${SOCKET_PATH}`);
+};
 
 /** A line to the server that notices when it goes dead and calls back until it is told to stop. */
 export class Connection {
   private socket: WebSocket | null = null;
+  /** The line to follow this one, which the host will cut before long. */
+  private next: WebSocket | null = null;
+  /** The line before this one. Without either the player would look absent, so it stays until this one is answered. */
+  private former: WebSocket | null = null;
   private failures = 0;
   /** When the line counts as dead unless something is heard before. */
   private deadline = 0;
+  /** When something was last said. */
+  private spoke = 0;
   private retry: number | undefined;
   private watch: number | undefined;
 
@@ -33,7 +48,8 @@ export class Connection {
   send(message: ClientMessage): boolean {
     if (this.socket?.readyState !== WebSocket.OPEN) return false;
     this.socket.send(JSON.stringify(message));
-    this.deadline = Math.min(this.deadline, Date.now() + ANSWER_LIMIT);
+    this.spoke = Date.now();
+    this.deadline = Math.min(this.deadline, this.spoke + ANSWER_LIMIT);
     return true;
   }
 
@@ -44,33 +60,65 @@ export class Connection {
   }
 
   private dial(): void {
-    const { protocol, host } = window.location;
-    const socket = new WebSocket(`${protocol === 'https:' ? 'wss' : 'ws'}://${host}${SOCKET_PATH}`);
+    const socket = openLine();
+    socket.onopen = () => this.send(this.handlers.greeting());
+    this.use(socket);
+  }
+
+  private use(socket: WebSocket): void {
     this.socket = socket;
     this.deadline = Date.now() + ANSWER_LIMIT;
-    socket.onopen = () => this.send(this.handlers.greeting());
     socket.onmessage = ({ data }) => {
       this.deadline = Date.now() + SILENCE_LIMIT;
       this.failures = 0;
-      this.handlers.message(JSON.parse(String(data)) as ServerMessage);
+      const message = JSON.parse(String(data)) as ServerMessage;
+      if (message.type !== 'beat') this.former?.close();
+      else if (message.renew) this.prepare();
+      this.handlers.message(message);
     };
     socket.onclose = () => this.drop();
     // A pulled cable or a sleeping laptop closes nothing, so silence is measured here.
-    this.watch = window.setInterval(() => {
-      if (Date.now() > this.deadline) this.drop();
-    }, 1_000);
+    this.watch = window.setInterval(() => (Date.now() > this.deadline ? this.drop() : this.change()), 1_000);
   }
 
-  private hangUp(): void {
+  /** Opens the next line while this one is still up. Asked a second time, it no longer waits for a quiet moment. */
+  private prepare(): void {
+    if (this.next) return this.change(true);
+    const next = openLine();
+    this.next = next;
+    next.onopen = () => this.change();
+    next.onclose = () => {
+      if (this.next === next) this.next = null;
+    };
+  }
+
+  /** Changes to the next line, if it is up, at a moment when nobody will notice. */
+  private change(isUrgent = false): void {
+    const { next } = this;
+    if (next?.readyState !== WebSocket.OPEN) return;
+    if (!isUrgent && (Date.now() < this.spoke + SPREAD_TIME || !this.handlers.quiet())) return;
+    this.former = this.release();
+    this.next = null;
+    this.use(next);
+    this.send(this.handlers.greeting());
+  }
+
+  /** Stops listening to the line in use without closing it. */
+  private release(): WebSocket | null {
     clearInterval(this.watch);
     const { socket } = this;
     this.socket = null;
-    if (!socket) return;
-    socket.onopen = socket.onmessage = socket.onclose = null;
-    socket.close();
+    if (socket) socket.onopen = socket.onmessage = socket.onclose = null;
+    return socket;
+  }
+
+  private hangUp(): void {
+    for (const line of [this.release(), this.next, this.former]) line?.close();
+    this.next = null;
   }
 
   private drop(): void {
+    if (this.next?.readyState === WebSocket.OPEN) return this.change(true);
     this.hangUp();
     if (!this.handlers.down()) return this.close();
     this.retry = window.setTimeout(() => this.dial(), Math.min(RETRY_LONGEST, RETRY_FIRST * 2 ** this.failures++));
