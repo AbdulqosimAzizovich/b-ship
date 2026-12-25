@@ -1,7 +1,6 @@
 import { CELL_COUNT, SHIP_LIST } from '../constants';
 import { orthogonalNeighbours, surroundingCells } from '../coords';
 import { POSITIONS } from '../placement';
-import { deducedClear } from '../visibility';
 import type { CellIndex, MatchRules, PublicBoardView } from '../types';
 
 /** Relative likelihood of firing at each cell. Zero means "never". */
@@ -10,14 +9,13 @@ export type Weights = readonly number[];
 const openHits = (view: PublicBoardView): CellIndex[] =>
   view.cells.flatMap((cell, index) => (cell === 'hit' ? [index] : []));
 
-/** EASY: every untouched cell is equally likely. */
+/** EASY: every open cell is equally likely. */
 export const uniformWeights = (view: PublicBoardView): Weights =>
   view.cells.map((cell) => (cell === 'unknown' ? 1 : 0));
 
-/** MEDIUM: random until something burns, then only the cells next to it. It leaves the water around wrecks alone. */
-export function adjacentWeights(view: PublicBoardView, rules: MatchRules): Weights {
-  const clear = deducedClear(view, rules);
-  const open = uniformWeights(view).map((weight, cell) => (clear.has(cell) ? 0 : weight));
+/** MEDIUM: random until something burns, then only the cells next to it. */
+export function adjacentWeights(view: PublicBoardView): Weights {
+  const open = uniformWeights(view);
   const beside = new Set(openHits(view).flatMap(orthogonalNeighbours));
   const weights = open.map((weight, cell) => (beside.has(cell) ? weight : 0));
   return weights.some(Boolean) ? weights : open;
@@ -31,9 +29,7 @@ export function adjacentWeights(view: PublicBoardView, rules: MatchRules): Weigh
 export function densityWeights(view: PublicBoardView, rules: MatchRules): Weights {
   const weights = Array.from({ length: CELL_COUNT }, () => 0);
   const hits = new Set(openHits(view));
-  const clear = deducedClear(view, rules);
-  const blocked = (cell: CellIndex) =>
-    view.cells[cell] === 'miss' || view.cells[cell] === 'sunk' || clear.has(cell);
+  const blocked = (cell: CellIndex) => view.cells[cell] !== 'unknown' && !hits.has(cell);
 
   for (const { id } of SHIP_LIST) {
     const count = view.remaining.filter((ship) => ship === id).length;

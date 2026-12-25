@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
-  FLEETS, FLEET_SIZE, SHIPS, cellLabel, createBoard, createMatch, createRng, currentTurn, deducedClear, fire,
-  isFleetReady, legalPlacements, placeShip, playerStats, randomFleet, resolveAttack, rotatePlacement, shipCells,
+  FLEETS, FLEET_SIZE, SHIPS, cellLabel, createBoard, createMatch, createRng, currentTurn, fire, isFleetReady,
+  isOpen, legalPlacements, opponentOf, placeShip, playerStats, randomFleet, resolveAttack, rotatePlacement, shipCells,
   shotsByTurn, surroundingCells, toIndex, toPublicView, validatePlacement, viewFor,
-  type FleetKind, type MatchRules, type Placement,
+  type Board, type FleetKind, type MatchRules, type Placement, type PlayerIndex,
 } from '..';
 
 const KINDS: FleetKind[] = ['patrol', 'carrier'];
@@ -24,6 +24,9 @@ const FLEET_C: Placement[] = [
   at('carrier', 0, 0), at('battleship', 0, 6), at('battleship', 2, 0), at('cruiser', 2, 5), at('cruiser', 4, 0),
   at('submarine', 4, 4), at('destroyer', 4, 8), at('destroyer', 6, 0), at('destroyer', 6, 3), at('destroyer', 6, 6),
 ];
+/** Fires at the given cells in turn. */
+const attacked = (board: Board, cells: readonly number[], rules = STRICT): Board =>
+  cells.reduce((state, cell) => resolveAttack(state, cell, rules).board, board);
 
 describe('coordinates', () => {
   it('labels columns A-J and rows 1-10', () => {
@@ -155,39 +158,84 @@ describe('placement', () => {
 
 describe('attacks', () => {
   it('distinguishes miss, hit and sunk', () => {
-    let board = createBoard(FLEET_P);
-    const miss = resolveAttack(board, toIndex(9, 9));
+    const miss = resolveAttack(createBoard(FLEET_P), toIndex(9, 9), STRICT);
     expect(miss.shot).toEqual({ cell: 99, outcome: 'miss' });
-    const hit = resolveAttack(miss.board, toIndex(4, 0));
+    const hit = resolveAttack(miss.board, toIndex(4, 0), STRICT);
     expect(hit.shot.outcome).toBe('hit');
-    const sunk = resolveAttack(hit.board, toIndex(4, 1));
+    const sunk = resolveAttack(hit.board, toIndex(4, 1), STRICT);
     expect(sunk.shot).toEqual({ cell: 41, outcome: 'sunk', sunk: 'destroyer' });
-    board = sunk.board;
-    expect(board.shots).toHaveLength(3);
+    expect(sunk.board.shots).toHaveLength(3);
   });
   it('sinks a one-cell ship with a single hit', () => {
-    const { shot, board } = resolveAttack(createBoard(FLEET_P), 60);
+    const { shot, board } = resolveAttack(createBoard(FLEET_P), 60, STRICT);
     expect(shot).toEqual({ cell: 60, outcome: 'sunk', sunk: 'patrol' });
-    expect(toPublicView(board).cells[60]).toBe('sunk');
+    expect(toPublicView(board, STRICT).cells[60]).toBe('sunk');
   });
   it('does not sink a ship with a hit on its sister', () => {
-    let board = resolveAttack(createBoard(FLEET_P), 24).board;
-    const { shot, board: after } = resolveAttack(board, 27);
+    const { shot, board } = resolveAttack(attacked(createBoard(FLEET_P), [24]), 27, STRICT);
     expect(shot.outcome).toBe('hit');
-    board = resolveAttack(after, 28).board;
-    expect(toPublicView(board).sunkShips).toEqual([at('destroyer', 2, 7)]);
-    expect(toPublicView(board).cells[24]).toBe('hit');
+    const view = toPublicView(attacked(board, [28]), STRICT);
+    expect(view.sunkShips).toEqual([at('destroyer', 2, 7)]);
+    expect(view.cells[24]).toBe('hit');
   });
   it('refuses repeated and out-of-range targets', () => {
-    const { board } = resolveAttack(createBoard(FLEET_P), 0);
-    expect(() => resolveAttack(board, 0)).toThrow(/already/);
-    expect(() => resolveAttack(board, 100)).toThrow(RangeError);
-    expect(() => resolveAttack(board, -1)).toThrow(RangeError);
+    const board = attacked(createBoard(FLEET_P), [0]);
+    expect(() => resolveAttack(board, 0, STRICT)).toThrow(/no longer open/);
+    expect(() => resolveAttack(board, 100, STRICT)).toThrow(RangeError);
+    expect(() => resolveAttack(board, -1, STRICT)).toThrow(RangeError);
   });
   it('does not mutate its input', () => {
     const board = Object.freeze(createBoard(Object.freeze(FLEET_P) as Placement[]));
-    resolveAttack(board, 0);
+    resolveAttack(board, 0, STRICT);
     expect(board.shots).toHaveLength(0);
+  });
+});
+
+describe('water around a wreck', () => {
+  const closedIn = (board: Board, rules = STRICT) =>
+    toPublicView(board, rules).cells.flatMap((state, cell) => (state === 'closed' ? [cell] : []));
+
+  it('is closed once the ship has sunk, corners included, and not a moment before', () => {
+    const damaged = attacked(createBoard(FLEET_P), [40]);
+    expect(closedIn(damaged)).toEqual([]);
+    const board = attacked(damaged, [41]);
+    expect(closedIn(board)).toEqual([30, 31, 32, 42, 50, 51, 52]);
+    for (const cell of [30, 31, 32, 40, 41, 42, 50, 51, 52]) {
+      expect(isOpen(board, cell, STRICT)).toBe(false);
+      expect(() => resolveAttack(board, cell, STRICT)).toThrow(/no longer open/);
+    }
+    for (const cell of [20, 33, 43, 53, 60, 62]) expect(isOpen(board, cell, STRICT)).toBe(true);
+  });
+  it('is closed on all eight sides of a one-cell ship, or fewer at the edge', () => {
+    const boats = createBoard([at('patrol', 5, 5), at('patrol', 0, 9)]);
+    expect(closedIn(attacked(boats, [55]))).toEqual([44, 45, 46, 54, 56, 64, 65, 66]);
+    expect(closedIn(attacked(boats, [9]))).toEqual([8, 18, 19]);
+  });
+  it('keeps the misses that fell there earlier', () => {
+    const board = attacked(createBoard(FLEET_P), [42, 40, 41]);
+    expect(toPublicView(board, STRICT).cells[42]).toBe('miss');
+    expect(closedIn(board)).toEqual([30, 31, 32, 50, 51, 52]);
+  });
+  it('stays open where ships may touch, because another one could lie there', () => {
+    const beside = [at('destroyer', 4, 0), at('patrol', 5, 0)];
+    const board = attacked(createBoard(beside), [40, 41], LOOSE);
+    expect(closedIn(board, LOOSE)).toEqual([]);
+    expect(resolveAttack(board, 50, LOOSE).shot).toMatchObject({ outcome: 'sunk', sunk: 'patrol' });
+  });
+  it.each(KINDS)('never covers a ship that is still afloat in the %s fleet', (fleet) => {
+    const rules: MatchRules = { fleet, noTouching: true };
+    for (let seed = 0; seed < 60; seed++) {
+      const ships = randomFleet(createRng(seed), rules);
+      let board = createBoard(ships);
+      ships.forEach((ship, i) => {
+        board = attacked(board, shipCells(ship), rules);
+        for (const cell of ships.slice(i + 1).flatMap(shipCells)) expect(isOpen(board, cell, rules)).toBe(true);
+        // What a player sees as open is what the rules accept.
+        const { cells } = toPublicView(board, rules);
+        expect(cells.map((_, cell) => isOpen(board, cell, rules))).toEqual(cells.map((state) => state === 'unknown'));
+      });
+      expect(toPublicView(board, rules).remaining).toEqual([]);
+    }
   });
 });
 
@@ -225,7 +273,7 @@ describe('match', () => {
     match = fire(match, 98).match;
     const { enemy, own } = mine();
     expect(shotsByTurn(enemy.shots).map((turn) => turn.map(({ cell }) => cell))).toEqual([[40, 41, 99], [98]]);
-    expect(playerStats(enemy, toPublicView(own))).toMatchObject({ shots: 4, turns: 2, hits: 2, misses: 2, accuracy: 50 });
+    expect(playerStats(enemy, toPublicView(own, STRICT))).toMatchObject({ shots: 4, turns: 2, hits: 2, misses: 2, accuracy: 50 });
     expect(shotsByTurn([])).toEqual([]);
   });
   it('refuses to start with an illegal fleet', () => {
@@ -242,7 +290,7 @@ describe('match', () => {
     }
     expect(match.winner).toBe(0);
     expect(() => fire(match, 98)).toThrow(/over/);
-    const [mine, theirs] = [toPublicView(match.boards[0]), toPublicView(match.boards[1])];
+    const [mine, theirs] = [toPublicView(match.boards[0], match.rules), toPublicView(match.boards[1], match.rules)];
     expect(playerStats(theirs, mine)).toMatchObject({ shots: cells.length + 1, turns: 2, hits: cells.length, accuracy, shipsDestroyed: 10, shipsLost: 0 });
     expect(playerStats(mine, theirs)).toMatchObject({ shots: 1, turns: 1, hits: 0, accuracy: 0, shipsDestroyed: 0, shipsAfloat: 0 });
   });
@@ -251,39 +299,33 @@ describe('match', () => {
 describe('public view', () => {
   it('never contains the position of a ship that is still afloat', () => {
     let board = createBoard(FLEET_P);
-    expect(toPublicView(board)).toMatchObject({ sunkShips: [], shots: [] });
-    expect(toPublicView(board).cells.every((cell) => cell === 'unknown')).toBe(true);
+    expect(toPublicView(board, STRICT)).toMatchObject({ sunkShips: [], shots: [] });
+    expect(toPublicView(board, STRICT).cells.every((cell) => cell === 'unknown')).toBe(true);
 
-    board = resolveAttack(board, 0).board;
-    expect(toPublicView(board).sunkShips).toEqual([]);
-    for (const cell of [40, 41]) board = resolveAttack(board, cell).board;
-    const view = toPublicView(board);
+    board = attacked(board, [0]);
+    expect(toPublicView(board, STRICT).sunkShips).toEqual([]);
+    const view = toPublicView(attacked(board, [40, 41]), STRICT);
     expect(view.sunkShips).toEqual([at('destroyer', 4, 0)]);
     expect(view.cells[0]).toBe('hit');
     expect(view.cells[40]).toBe('sunk');
   });
   it('strikes one ship at a time off the list of survivors', () => {
-    let board = createBoard(FLEET_P);
-    for (const cell of [60, 40, 41]) board = resolveAttack(board, cell).board;
-    expect(toPublicView(board).remaining).toEqual([
+    const view = toPublicView(attacked(createBoard(FLEET_P), [60, 40, 41]), STRICT);
+    expect(view.remaining).toEqual([
       'battleship', 'cruiser', 'submarine', 'destroyer', 'destroyer', 'patrol', 'patrol', 'patrol',
     ]);
-    expect(toPublicView(board).fleet).toHaveLength(10);
+    expect(view.fleet).toHaveLength(10);
   });
   it('names the ships that sail, whatever order they were placed in', () => {
-    const reversed = [...FLEET_P].reverse();
-    expect(toPublicView(createBoard(reversed))).toEqual(toPublicView(createBoard(FLEET_P)));
-    expect(toPublicView(createBoard(reversed)).fleet.slice(0, 4)).toEqual(['battleship', 'cruiser', 'submarine', 'destroyer']);
+    const [placed, reversed] = [FLEET_P, [...FLEET_P].reverse()].map((fleet) => toPublicView(createBoard(fleet), STRICT));
+    expect(reversed).toEqual(placed);
+    expect(reversed!.fleet.slice(0, 4)).toEqual(['battleship', 'cruiser', 'submarine', 'destroyer']);
   });
   it('is identical for different hidden fleets with the same evidence', () => {
     const shifted = [...FLEET_P].reverse().map((ship) => ({ ...ship, col: ship.col + 1 }));
     // Both fleets lose a one-cell boat on D5 and are missed on J10.
     const other = shifted.map((ship) => (ship.ship === 'patrol' && ship.col === 4 ? { ...ship, col: 3 } : ship));
-    const [a, b] = [FLEET_P, other].map((fleet) => {
-      let board = createBoard(fleet);
-      for (const cell of [99, 43]) board = resolveAttack(board, cell).board;
-      return toPublicView(board);
-    });
+    const [a, b] = [FLEET_P, other].map((fleet) => toPublicView(attacked(createBoard(fleet), [99, 43]), STRICT));
     expect(a).toEqual(b);
   });
   it('gives each player their own waters in full and the opponent only as far as revealed', () => {
@@ -293,13 +335,23 @@ describe('public view', () => {
     expect(view.own.placements).toEqual(FLEET_P);
     expect(view).toMatchObject({ viewer: 0, turn: 1, winner: null });
     expect(view.enemy.shots).toEqual([{ cell: 0, outcome: 'miss' }]);
-    expect(JSON.stringify(view.enemy)).not.toContain('"row"');
+    expect(JSON.stringify({ ...view, own: null })).not.toContain('"row"');
   });
-  it('deduces clear water around wrecks only under the no-touching rule', () => {
-    let board = createBoard(FLEET_P);
-    for (const cell of [40, 41]) board = resolveAttack(board, cell).board;
-    const view = toPublicView(board);
-    expect([...deducedClear(view, STRICT)].sort((x, y) => x - y)).toEqual([30, 31, 32, 42, 50, 51, 52]);
-    expect(deducedClear(view, LOOSE).size).toBe(0);
+  it('opens the fleet of the winner, and only that one, when the match is over', () => {
+    const lower = FLEET_P.map((ship) => ({ ...ship, row: ship.row + 1 }));
+    let match = createMatch([FLEET_P, lower], STRICT, 1);
+    for (const cell of FLEET_P.flatMap(shipCells)) {
+      for (const player of [0, 1] as const) expect(viewFor(match, player).winningFleet).toEqual([]);
+      match = fire(match, cell).match;
+    }
+    for (const player of [0, 1] as const) expect(viewFor(match, player)).toMatchObject({ winner: 1, winningFleet: lower });
+  });
+  it.each([0, 1] as const)('never shows player %i what is left of a fleet that gave up', (winner: PlayerIndex) => {
+    const lower = FLEET_P.map((ship) => ({ ...ship, row: ship.row + 1 }));
+    const boards = [FLEET_P, lower] as const;
+    const view = viewFor({ ...createMatch(boards, STRICT), winner }, winner);
+    expect(view.winningFleet).toEqual(boards[winner]);
+    expect(JSON.stringify({ ...view, own: null, winningFleet: null })).not.toContain('"row"');
+    expect(view.winningFleet).not.toEqual(boards[opponentOf(winner)]);
   });
 });

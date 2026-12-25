@@ -22,7 +22,7 @@ export function fire(match: Match, cell: CellIndex): { match: Match; shot: Shot 
   if (match.winner !== null) throw new Error('The match is already over');
   const attacker = match.turn;
   const defender = opponentOf(attacker);
-  const { board, shot } = resolveAttack(match.boards[defender], cell);
+  const { board, shot } = resolveAttack(match.boards[defender], cell, match.rules);
   const boards: [Board, Board] = [match.boards[0], match.boards[1]];
   boards[defender] = board;
   return {
@@ -36,12 +36,13 @@ export function fire(match: Match, cell: CellIndex): { match: Match; shot: Shot 
   };
 }
 
-/** Cuts a match down to what one player may know. */
+/** Cuts a match down to what one player may know. Once it is over, the winner has nothing left to hide. */
 export const viewFor = ({ boards, rules, turn, winner }: Match, viewer: PlayerIndex): MatchView => ({
   viewer,
   rules,
   turn,
   winner,
   own: boards[viewer],
-  enemy: toPublicView(boards[opponentOf(viewer)]),
+  enemy: toPublicView(boards[opponentOf(viewer)], rules),
+  winningFleet: winner === null ? [] : boards[winner].placements,
 });

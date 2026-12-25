@@ -175,7 +175,7 @@ export const useGame = create<GameState>()((set, get) => {
       const { match, difficulty } = get();
       if (!match) return;
       // The computer receives the same projection a human opponent would see.
-      const view = toPublicView(match.boards[opponentOf(COMPUTER)]);
+      const view = toPublicView(match.boards[opponentOf(COMPUTER)], match.rules);
       shoot(COMPUTER, chooseTarget(view, difficulty, match.rules, rng));
     }, timing()[again ? 'again' : 'think']);
   };

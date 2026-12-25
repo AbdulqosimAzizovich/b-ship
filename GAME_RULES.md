@@ -34,7 +34,7 @@ Both sides sail the same ten ships. Whoever sets up the match chooses one of two
 
 ## Turns
 
-- You fire at a cell that has not been attacked.
+- You fire at an open cell: one that has not been attacked and is not [closed](#closed-water).
 - A hit, including one that sinks a ship, earns another shot. This goes on until you miss.
 - A miss passes the turn to the opponent.
 
@@ -53,10 +53,21 @@ Who fires first:
 | Miss | Ring | Open water |
 | Hit | Diamond | Part of a ship |
 | Sunk | Cross and ship outline | Every cell of that ship is hit |
-
-With the no-touching rule on, untouched cells around a wreck are shaded because they cannot hold a ship. You can still fire at them.
+| Closed | Hatching | Next to a wreck, nobody can fire here |
 
 The match ends as soon as one fleet is destroyed. There are no draws.
+
+## Closed water
+
+Once a ship is sunk, the wreck and every cell around it are closed, corners included. Neither side can fire there again, and neither can the computer. Both boards show the closed area dark, hatched and outlined.
+
+This is part of the no-touching rule, under which no other ship can lie there. With that rule turned off, a ship may lie right beside a wreck, so the water around it stays open.
+
+## After the match
+
+The loser sees the winner's waters with all ten ships, those that were sunk and those that were never found. On a shared device both players see them.
+
+If a player leaves an online battle, the ships that were still hidden in their waters stay hidden.
 
 ## Statistics
 
@@ -68,8 +79,8 @@ The match ends as soon as one fleet is destroyed. There are no draws.
 
 | Level | Behaviour |
 |---|---|
-| Easy | Fires at random untouched cells and ignores earlier hits |
-| Medium | Fires at random until it hits, then at cells next to the hit until the ship sinks. It leaves shaded water alone |
+| Easy | Fires at random open cells and ignores earlier hits |
+| Medium | Fires at random until it hits, then at cells next to the hit until the ship sinks |
 | Hard | Counts every position the surviving ships could still occupy and fires at the likeliest cell. After a hit, it only considers positions that explain it |
 
 At every level the computer knows only what a human opponent would see: its own shots, their results, and ships already sunk.

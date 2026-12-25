@@ -1,12 +1,22 @@
 import { memo } from 'react';
 import type { PublicCell } from '@/engine';
 
+/** Slanting lines that run past the cell on every side, so they join up with those next door. */
+const HATCH = 'M-1 5L5 -1M-1 13L13 -1M-1 21L21 -1M3 25L25 3M11 25L25 11M19 25L25 19';
+
 /**
  * Result drawn inside a cell. Shape carries the meaning as well as colour:
- * a ring is water, a solid diamond is damage, a cross is a wreck.
+ * a ring is water, a solid diamond is damage, a cross is a wreck, hatching is water closed to fire.
  */
 export const Mark = memo(function Mark({ state }: { state: PublicCell }) {
   if (state === 'unknown') return null;
+  if (state === 'closed') {
+    return (
+      <svg aria-hidden viewBox="0 0 24 24" className="close-in pointer-events-none absolute inset-0 size-full">
+        <path d={HATCH} className="stroke-mute" strokeOpacity="0.55" />
+      </svg>
+    );
+  }
   if (state === 'miss') {
     return (
       <svg aria-hidden viewBox="0 0 24 24" className="mark-in pointer-events-none absolute inset-0 size-full">

@@ -7,7 +7,8 @@ import { RadarPanel } from '@/components/battle/RadarPanel';
 import { TurnIndicator, type TurnIndicatorProps, type TurnTone } from '@/components/battle/TurnIndicator';
 import { BoardFrame } from '@/components/board/BoardFrame';
 import { CellGrid } from '@/components/board/CellGrid';
-import { Mark } from '@/components/board/Mark';
+import { ClosedWaters } from '@/components/board/ClosedWaters';
+import { OpenWaters } from '@/components/board/OpenWaters';
 import { Reticle } from '@/components/board/Reticle';
 import { ShipOnBoard } from '@/components/board/ShipOnBoard';
 import { SettingsForm } from '@/components/SettingsForm';
@@ -16,8 +17,8 @@ import { Dialog } from '@/components/ui/Dialog';
 import { Screen } from '@/components/ui/ScreenShell';
 import { audio } from '@/audio/audioEngine';
 import {
-  FLEET_SIZE, SHIPS, anchorOf, cellLabel, colOf, currentTurn, deducedClear, opponentOf, playerStats, rowOf, shotsByTurn,
-  toPublicView, type CellIndex, type MatchView, type ShipClass,
+  FLEET_SIZE, SHIPS, anchorOf, cellLabel, closedWaters, currentTurn, opponentOf, playerStats, shotsByTurn, toPublicView,
+  type CellIndex, type MatchView, type ShipClass,
 } from '@/engine';
 import { BattleFx } from '@/fx/BattleFx';
 import { cn } from '@/lib/cn';
@@ -26,7 +27,9 @@ import { useOnline } from '@/online/onlineStore';
 import { useGame } from '@/state/gameStore';
 import { useSettings } from '@/state/settingsStore';
 
-const CELL_WORDS = { unknown: 'unknown', miss: 'miss', hit: 'hit', sunk: 'sunk' } as const;
+const CELL_WORDS = {
+  unknown: 'unknown', miss: 'miss', hit: 'hit', sunk: 'sunk', closed: 'closed, next to a wreck',
+} as const;
 
 /** Runs a shake on a board without re-rendering it. */
 function useImpactShake() {
@@ -67,11 +70,10 @@ function BattleView({ view }: { view: MatchView }) {
 
   const { viewer, own: ownBoard, enemy: enemyView, rules } = view;
   const enemy = opponentOf(viewer);
-  const ownView = useMemo(() => toPublicView(ownBoard), [ownBoard]);
-  const clear = useMemo(() => deducedClear(enemyView, rules), [enemyView, rules]);
+  const ownView = useMemo(() => toPublicView(ownBoard, rules), [ownBoard, rules]);
+  const closed = useMemo(() => closedWaters(enemyView.sunkShips, rules), [enemyView, rules]);
   const enemyFleet = useMemo(() => enemySquadrons(enemyView), [enemyView]);
   const ownFleet = useMemo(() => ownSquadrons(ownBoard), [ownBoard]);
-  const ownWrecks = useMemo(() => new Set(ownView.sunkShips.map(anchorOf)), [ownView]);
   const ownTurns = useMemo(() => shotsByTurn(enemyView.shots), [enemyView]);
   const enemyTurns = useMemo(() => shotsByTurn(ownView.shots), [ownView]);
   const stats = playerStats(enemyView, ownView);
@@ -169,11 +171,11 @@ function BattleView({ view }: { view: MatchView }) {
           </div>
           <div ref={targetRef} className="relative w-[calc(var(--target)+var(--gutter))] max-w-full">
             <BoardFrame chart={40 + enemy} slot="target" active={locked ?? hovering} live={myTurn}>
+              <ClosedWaters cells={closed} />
               <CellGrid
                 label={`${enemyLabel} waters, choose a target`}
-                describe={(cell) => (clear.has(cell) ? 'clear water next to a wreck' : CELL_WORDS[enemyView.cells[cell]!])}
+                describe={(cell) => CELL_WORDS[enemyView.cells[cell]!]}
                 states={enemyView.cells}
-                dimmed={clear}
                 isEnabled={(cell) => canFire && enemyView.cells[cell] === 'unknown'}
                 onActivate={activate}
                 onPoint={setPointed}
@@ -198,18 +200,7 @@ function BattleView({ view }: { view: MatchView }) {
           </h2>
           <div ref={homeRef} className="relative w-[calc(var(--home)+var(--gutter))]">
             <BoardFrame chart={40 + viewer} slot="home" active={incoming} live={!myTurn}>
-              {ownBoard.placements.map((placement) => (
-                <ShipOnBoard key={anchorOf(placement)} placement={placement} tone={ownWrecks.has(anchorOf(placement)) ? 'wreck' : 'own'} />
-              ))}
-              {ownView.shots.map(({ cell }) => (
-                <div
-                  key={cell}
-                  className="absolute size-1/10"
-                  style={{ left: `${colOf(cell) * 10}%`, top: `${rowOf(cell) * 10}%` }}
-                >
-                  <Mark state={ownView.cells[cell]!} />
-                </div>
-              ))}
+              <OpenWaters ships={ownBoard.placements} view={ownView} rules={rules} />
               {incoming !== null && <Reticle cell={incoming} tone="incoming" />}
               <SunkBanner ship={myTurn ? undefined : sunkNow} own />
             </BoardFrame>

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import {
-  createBoard, resolveAttack, targetWeights, toPublicView, type Difficulty, type FleetKind, type Placement,
-  type PublicBoardView,
+  createBoard, resolveAttack, targetWeights, toPublicView, type Difficulty, type FleetKind, type MatchRules,
+  type Placement, type PublicBoardView,
 } from '@/engine';
 import { ChartWater } from './board/ChartWater';
 import { Mark } from './board/Mark';
@@ -34,15 +34,16 @@ const STAGED: Readonly<Record<FleetKind, readonly Placement[]>> = {
     { ship: 'destroyer', row: 7, col: 8, orientation: 'horizontal' },
   ],
 };
+const rulesOf = (fleet: FleetKind): MatchRules => ({ fleet, noTouching: true });
 const stage = (kind: FleetKind) =>
-  toPublicView(SHOTS.reduce((board, cell) => resolveAttack(board, cell).board, createBoard(STAGED[kind])));
+  toPublicView(SHOTS.reduce((board, cell) => resolveAttack(board, cell, rulesOf(kind)).board, createBoard(STAGED[kind])), rulesOf(kind));
 const VIEWS: Readonly<Record<FleetKind, PublicBoardView>> = { patrol: stage('patrol'), carrier: stage('carrier') };
 
 /** Live output of the targeting engine: brighter cells are likelier next shots. */
 export function TargetingPreview({ difficulty, fleet }: { difficulty: Difficulty; fleet: FleetKind }) {
   const view = VIEWS[fleet];
   const shares = useMemo(() => {
-    const weights = targetWeights(view, difficulty, { fleet, noTouching: true });
+    const weights = targetWeights(view, difficulty, rulesOf(fleet));
     const peak = Math.max(...weights);
     return weights.map((weight) => weight / peak);
   }, [difficulty, fleet, view]);

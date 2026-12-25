@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  createRng, opponentOf, randomFleet, shipCells, shotsByTurn, toPublicView, type FleetKind, type MatchRules,
-  type PlayerIndex,
+  createRng, opponentOf, randomFleet, shipCells, shotsByTurn, surroundingCells, toPublicView, type FleetKind,
+  type MatchRules, type PlayerIndex,
 } from '@/engine';
 import { onFx, type FxEvent } from '@/fx/fxBus';
 import type { ClientMessage, RoomUpdate, ServerMessage } from '@/online/protocol';
@@ -32,12 +32,12 @@ function startLocal() {
   deploy(2);
 }
 
-/** First untouched cell that is water, or a ship, on the opponent's board. */
+/** First open cell that is water, or a ship, on the opponent's board. */
 function target(kind: 'ship' | 'water'): number {
   const { match, viewer } = game();
   const board = match!.boards[opponentOf(viewer)];
   const ships = new Set(board.placements.flatMap(shipCells));
-  const cells = toPublicView(board).cells;
+  const { cells } = toPublicView(board, match!.rules);
   return cells.findIndex((cell, i) => cell === 'unknown' && ships.has(i) === (kind === 'ship'));
 }
 
@@ -95,7 +95,7 @@ describe('single player', () => {
 
   it.each(['patrol', 'carrier'] as const)('sends both sides out with the chosen %s fleet', (fleet) => {
     startSingle(fleet);
-    const [own, enemy] = game().match!.boards.map((board) => toPublicView(board).fleet);
+    const [own, enemy] = game().match!.boards.map((board) => toPublicView(board, game().rules).fleet);
     expect(own).toContain(fleet);
     expect(enemy).toEqual(own);
   });
@@ -109,14 +109,30 @@ describe('single player', () => {
     expect(game().phase).toBe('aim');
   });
 
+  it('ignores the closed water around a wreck, which costs no turn', () => {
+    startSingle();
+    const boat = game().match!.boards[1].placements.find(({ ship }) => ship === 'patrol')!;
+    const [cell] = shipCells(boat) as [number];
+    game().fireAt(cell);
+    vi.advanceTimersByTime(3_000);
+    for (const near of surroundingCells(cell)) {
+      expect(game().view!.enemy.cells[near]).toBe('closed');
+      game().fireAt(near);
+      expect(game()).toMatchObject({ phase: 'aim', strike: null });
+    }
+    expect(game().match).toMatchObject({ turn: 0, boards: [{ shots: [] }, { shots: [{ cell }] }] });
+  });
+
   it.each([['ship', 0], ['water', 1]] as const)('reaches a result when the player only hits %s', (kind, winner) => {
     startSingle();
     for (let i = 0; i < 100 && game().screen === 'battle'; i++) {
+      expect(game().view!.winningFleet).toEqual([]);
       game().fireAt(target(kind));
       vi.advanceTimersByTime(60_000);
     }
     expect(game().screen).toBe('result');
     expect(game().match!.winner).toBe(winner);
+    expect(game().view!.winningFleet).toEqual(game().match!.boards[winner].placements);
     expect(useSettings.getState().record).toEqual(winner === 0 ? { wins: 1, losses: 0 } : { wins: 0, losses: 1 });
   });
 
@@ -257,12 +273,12 @@ describe('online multiplayer', () => {
     game().confirmDeployment();
     rival.say({ type: 'deploy', fleet: FLEETS[1] });
   };
-  /** Cells of the given kind that `attacker` has not fired at yet. */
+  /** Cells of the given kind that `attacker` can still fire at. */
   const open = (attacker: PlayerIndex, kind: 'ship' | 'water') => {
     const ships = new Set(FLEETS[opponentOf(attacker)].flatMap(shipCells));
     const { own, enemy } = latest.room.match!;
-    const shots = new Set((attacker === 0 ? enemy.shots : own.shots).map(({ cell }) => cell));
-    return Array.from({ length: 100 }, (_, cell) => cell).filter((cell) => !shots.has(cell) && ships.has(cell) === (kind === 'ship'));
+    const { cells } = attacker === 0 ? enemy : toPublicView(own, RULES);
+    return cells.flatMap((state, cell) => (state === 'unknown' && ships.has(cell) === (kind === 'ship') ? [cell] : []));
   };
   /** Hands the turn to one player. */
   const giveTurn = (player: PlayerIndex) => {
@@ -303,7 +319,8 @@ describe('online multiplayer', () => {
   it('plays quick shots of the opponent one after another', () => {
     fight();
     giveTurn(1);
-    const cells = [...open(1, 'ship').slice(0, 3), open(1, 'water')[0]!];
+    // The last cell is far from the ships hit first, so it stays open even if they sink.
+    const cells = [...open(1, 'ship').slice(0, 3), open(1, 'water').at(-1)!];
     const landed: number[] = [];
     const stop = onFx((event) => event.type === 'impact' && landed.push(event.cell));
     for (const cell of cells) rival.say({ type: 'fire', cell });
@@ -328,6 +345,18 @@ describe('online multiplayer', () => {
     expect(match).toBeNull();
     expect(fleets[1]).toEqual([]);
     expect(Object.keys(view!.enemy).sort()).toEqual(['cells', 'fleet', 'remaining', 'shots', 'sunkShips']);
+    expect(view!.winningFleet).toEqual([]);
+  });
+
+  it('shows the fleet of the winner after a defeat', () => {
+    fight();
+    giveTurn(1);
+    for (const cell of open(1, 'ship')) {
+      expect(game().view!.winningFleet).toEqual([]);
+      rival.say({ type: 'fire', cell });
+      vi.advanceTimersByTime(3_000);
+    }
+    expect(game()).toMatchObject({ screen: 'result', view: { winner: 1, winningFleet: FLEETS[1] } });
   });
 
   it('neither fires nor loses its place while the connection is down', () => {

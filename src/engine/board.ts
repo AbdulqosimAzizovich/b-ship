@@ -16,6 +16,3 @@ export function shipCells({ ship, row, col, orientation }: Placement): CellIndex
 
 export const shipAt = (ships: readonly Placement[], cell: CellIndex): Placement | undefined =>
   ships.find((placement) => shipCells(placement).includes(cell));
-
-export const wasAttacked = (board: Board, cell: CellIndex): boolean =>
-  board.shots.some((shot) => shot.cell === cell);

@@ -20,7 +20,7 @@ const syncToClock = (element: HTMLElement | null) => {
   });
 };
 
-const STATUS = { unknown: 'Unknown', miss: 'Miss', hit: 'Hit', sunk: 'Wreck' } as const;
+const STATUS = { unknown: 'Unknown', miss: 'Miss', hit: 'Hit', sunk: 'Wreck', closed: 'Closed' } as const;
 
 interface RadarPanelProps {
   view: PublicBoardView;

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createRng, opponentOf, randomFleet, type MatchRules, type PlayerIndex, type Rng } from '../src/engine';
+import {
+  createRng, opponentOf, randomFleet, shipCells, surroundingCells, type MatchRules, type PlayerIndex, type Rng,
+} from '../src/engine';
 import { RETURN_MINUTES, type ClientMessage, type RoomUpdate, type ServerMessage } from '../src/online/protocol';
 import { Rooms } from './rooms';
 import type { Store } from './store';
@@ -283,6 +285,32 @@ describe('a server that vanishes', () => {
     const late = await new Player(newServer()).say({ type: 'resume', ...guest.ticket });
     await wait(NEWS * 2);
     expect(late.refusal).toBe('closed');
+  });
+});
+
+describe('an update of the server', () => {
+  it('goes on with a match from before, even after a shot that is no longer allowed', async () => {
+    const [host, guest] = await engage();
+    const seat = host.room.match!.turn;
+    const boat = fleetOf(opponentOf(seat) + 1).find(({ ship }) => ship === 'patrol')!;
+    const [cell] = shipCells(boat) as [number];
+    await [host, guest][seat]!.say({ type: 'fire', cell });
+    for (const { server } of [host, guest]) server.close();
+
+    // An earlier version still took shots at the water around a wreck.
+    const key = `${host.ticket.code}:${seat}`;
+    const copy = JSON.parse(memory.entries.get(key)!);
+    copy.seat.shots.push(surroundingCells(cell)[0]);
+    memory.entries.set(key, JSON.stringify(copy));
+
+    const next = newServer();
+    const back = await Promise.all([host, guest].map((player) => new Player(next).say({ type: 'resume', ...player.ticket })));
+    for (const { room } of back) expect(room).toMatchObject({ stage: 'battle', match: { turn: seat } });
+    expect(recorded(back[seat]!)).toEqual([0, 1]);
+    const rng = createRng(2);
+    while (back[seat]!.room.match!.turn === seat) await shoot(back[seat]!, rng);
+    expect(seen(back[0]!)).toEqual(seen(back[1]!));
+    expect(back[opponentOf(seat)]!.room.match!.turn).toBe(opponentOf(seat));
   });
 });
 

@@ -8,6 +8,7 @@ A browser strategy game for one player against the computer, two players sharing
 - Online matches through a link or a five-character room code, with the server included
 - Three AI levels, from random fire to probability-based targeting
 - Private two-player mode on one device, with a cover screen between turns
+- The water around a sunk ship closes to fire, and after a defeat the winner's fleet is laid open
 - Drag, tap or keyboard ship placement on a 10x10 sea chart
 - A warship riding out a storm on the menu: lightning, heavy rain and breaking waves, a short calm with sun between the clouds, then the storm again
 - Wind, rain, thunder, sea and music synthesised in the browser and driven by the same weather, with separate volume controls

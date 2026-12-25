@@ -9,12 +9,11 @@ interface CellProps {
   index: CellIndex;
   label: string;
   state: PublicCell;
-  dimmed: boolean;
   enabled: boolean;
   tabbable: boolean;
 }
 
-const Cell = memo(function Cell({ index, label, state, dimmed, enabled, tabbable }: CellProps) {
+const Cell = memo(function Cell({ index, label, state, enabled, tabbable }: CellProps) {
   return (
     <button
       type="button"
@@ -22,9 +21,11 @@ const Cell = memo(function Cell({ index, label, state, dimmed, enabled, tabbable
       aria-label={label}
       aria-disabled={!enabled}
       tabIndex={tabbable ? 0 : -1}
-      className={cn('relative focus-visible:z-10 focus-visible:-outline-offset-2', enabled ? 'cursor-crosshair' : 'cursor-default')}
+      className={cn(
+        'relative focus-visible:z-10 focus-visible:-outline-offset-2',
+        enabled ? 'cursor-crosshair' : state === 'closed' || state === 'sunk' ? 'cursor-not-allowed' : 'cursor-default',
+      )}
     >
-      {dimmed && <span className="absolute inset-0 bg-abyss/50" />}
       <Mark state={state} />
     </button>
   );
@@ -35,7 +36,6 @@ interface CellGridProps {
   /** Extra words after the coordinate, for assistive technology. */
   describe: (cell: CellIndex) => string;
   states?: readonly PublicCell[];
-  dimmed?: ReadonlySet<CellIndex>;
   isEnabled: (cell: CellIndex) => boolean;
   onActivate: (cell: CellIndex) => void;
   /** Cell under the mouse or keyboard focus. */
@@ -52,7 +52,7 @@ const cellFrom = (target: EventTarget | null): CellIndex | null => {
 };
 
 /** 100 focusable cells with a single tab stop and arrow-key movement. */
-export function CellGrid({ label, describe, states, dimmed, isEnabled, onActivate, onPoint }: CellGridProps) {
+export function CellGrid({ label, describe, states, isEnabled, onActivate, onPoint }: CellGridProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [focusCell, setFocusCell] = useState<CellIndex>(0);
 
@@ -103,7 +103,6 @@ export function CellGrid({ label, describe, states, dimmed, isEnabled, onActivat
             index={index}
             label={extra ? `${cellLabel(index)}, ${extra}` : cellLabel(index)}
             state={states?.[index] ?? 'unknown'}
-            dimmed={dimmed?.has(index) ?? false}
             enabled={isEnabled(index)}
             tabbable={index === focusCell}
           />

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  createRng, opponentOf, randomFleet, shipCells, type MatchRules, type Placement, type PlayerIndex,
+  createRng, opponentOf, randomFleet, shipCells, surroundingCells, type MatchRules, type Placement, type PlayerIndex,
 } from '../src/engine';
 import { RETURN_MINUTES, type ClientMessage, type RoomUpdate, type ServerMessage } from '../src/online/protocol';
 import { Rooms, type Link } from './rooms';
@@ -69,7 +69,7 @@ function engage() {
   return { players, first: players[first], second: players[opponentOf(first)] };
 }
 
-/** An untouched cell on the opponent's board that holds a ship, or water. */
+/** An open cell on the opponent's board that holds a ship, or water. */
 function target(player: Player, kind: 'ship' | 'water'): number {
   const { match, seat } = player.room;
   const ships = new Set(FLEETS[opponentOf(seat)].flatMap(shipCells));
@@ -152,7 +152,19 @@ describe('battle', () => {
     expect(first.last).toMatchObject({ sync: true });
     expect(first.room.match!.enemy.shots).toHaveLength(1);
   });
-  it('never sends an enemy ship before it is sunk, through a whole match', () => {
+  it('accepts no shot at a wreck or the water around it', () => {
+    const { first, second } = engage();
+    const boat = FLEETS[second.room.seat].find(({ ship }) => ship === 'patrol')!;
+    const [cell] = shipCells(boat) as [number];
+    first.say({ type: 'fire', cell });
+    for (const near of [cell, ...surroundingCells(cell)]) {
+      first.say({ type: 'fire', cell: near });
+      expect(first.last).toMatchObject({ sync: true, room: { match: { turn: first.room.seat } } });
+      expect(first.room.match!.enemy.shots).toEqual([{ cell, outcome: 'sunk', sunk: 'patrol' }]);
+      expect(second.room.match!.own.shots).toHaveLength(1);
+    }
+  });
+  it('never sends an enemy ship before it is sunk, until the winner has nothing left to hide', () => {
     const { players, first } = engage();
     const rng = createRng(9);
     for (let i = 0; i < 400 && first.room.stage === 'battle'; i++) {
@@ -171,7 +183,8 @@ describe('battle', () => {
         expect(JSON.stringify({ room, rest })).not.toContain('"row"');
         continue;
       }
-      const { own: __, ...known } = match;
+      const { own: __, winningFleet, ...known } = match;
+      expect(winningFleet).toEqual(room.stage === 'over' ? FLEETS[match.winner!] : []);
       const attacked = new Set(known.enemy.shots.map(({ cell }) => cell));
       for (const wreck of known.enemy.sunkShips) expect(shipCells(wreck).every((cell) => attacked.has(cell))).toBe(true);
       expect(JSON.stringify({ room, rest, known }).split('"row"').length - 1).toBe(known.enemy.sunkShips.length);
@@ -237,6 +250,8 @@ describe('leaving', () => {
     const { first, second } = engage();
     first.say({ type: 'leave' });
     expect(second.room).toMatchObject({ stage: 'over', match: { winner: second.room.seat }, rival: { state: 'gone' } });
+    // A win does not open the fleet of the player who gave up.
+    expect(second.room.match!.winningFleet).toEqual(FLEETS[second.room.seat]);
     expect(new Player(rooms).say({ type: 'join', name: 'X', code: first.ticket.code }).refusal).toBe('room-full');
     second.say({ type: 'rematch' });
     expect(second.room.stage).toBe('over');

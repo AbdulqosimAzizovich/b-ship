@@ -1,5 +1,5 @@
 import {
-  createMatch, fire, isFleetReady, opponentOf, viewFor, wasAttacked,
+  createMatch, fire, isFleetReady, isOpen, opponentOf, viewFor,
   type CellIndex, type Match, type MatchRules, type Placement, type PlayerIndex,
 } from '../src/engine';
 import {
@@ -89,6 +89,8 @@ export function standingOf({ rules, opener }: Charter, [host, guest]: Seats, now
     const attacker = match.turn;
     const next = waiting[attacker].next();
     if (next.done) break;
+    // Seats outlive an update of the server. One from before may hold a shot that the rules no longer allow.
+    if (!isOpen(match.boards[opponentOf(attacker)], next.value, rules)) continue;
     const { match: after, shot } = fire(match, next.value);
     match = after;
     steps.push({ match, shot: { ...shot, attacker } });
@@ -115,7 +117,7 @@ export function choiceOf(
       return { round, fleet: message.fleet, shots: [], again: false };
     case 'fire':
       if (stage !== 'battle' || match?.turn !== index) return null;
-      return wasAttacked(match.boards[opponentOf(index)], message.cell) ? null : { shots: [...seat.shots, message.cell] };
+      return isOpen(match.boards[opponentOf(index)], message.cell, rules) ? { shots: [...seat.shots, message.cell] } : null;
     case 'rematch':
       return stage === 'over' && !isGone(seats[opponentOf(index)], now) ? { again: true } : null;
     case 'leave':
@@ -128,7 +130,8 @@ export function choiceOf(
 
 /**
  * The room as one player may see it, by default as it stands and otherwise after an earlier step.
- * The opponent's side passes through `viewFor`, so their ships never leave the server before they are sunk.
+ * The opponent's side passes through `viewFor`, so their ships never leave the server before they are sunk
+ * or have won the match.
  */
 export function viewOf(
   index: PlayerIndex, { code, rules }: Charter, seats: Seats, now: number, standing: Standing, step = standing.steps.length - 1,

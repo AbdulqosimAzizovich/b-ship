@@ -41,9 +41,9 @@ Dependencies point downwards. `engine/` imports nothing from React, the store, t
 | `rng` | Seeded random numbers |
 | `board` | Board creation and ship cells |
 | `placement` | Validation, moving, rotating, random fleets, and whether a fleet is complete |
-| `attack` | Hit detection and ship destruction |
+| `attack` | Which cells are open to fire, hit detection and ship destruction |
 | `match` | Turn order (a hit keeps the turn), win condition, and `viewFor` |
-| `visibility` | `toPublicView`, the projection of a board an opponent may see |
+| `visibility` | `toPublicView`, the projection of a board an opponent may see, and `closedWaters`, the cells a wreck closes off |
 | `stats` | Match statistics derived from public knowledge |
 | `ai` | `targetWeights` scores cells, `chooseTarget` picks one |
 
@@ -51,23 +51,25 @@ State is immutable: `fire(match, cell)` returns a new match and the shot. Facts 
 
 A fleet has several ships of one class, so a ship is identified by its placement and not by its class.
 
+In a `PublicBoardView` a cell is `unknown` exactly as long as it may be attacked. The water around a wreck is `closed`. Boards and AI go by that state, the referee by `isOpen`, and a test keeps the two in step.
+
 ### Hidden information
 
 | Type | Content | Who may hold it |
 |---|---|---|
 | `Match`, `Board` | The full truth | The referee: `gameStore` on one device, `Room` on the server |
 | `PublicBoardView` | Shots, results, sunk ships and the list of ships that sail | The opponent, the AI |
-| `MatchView` | The own `Board` and the enemy's `PublicBoardView` | One player's screen |
+| `MatchView` | The own `Board` and the enemy's `PublicBoardView`. Once the match is over, also the winner's fleet | One player's screen |
 
 The AI's functions accept only `PublicBoardView`, and all screens draw a `MatchView`. Tests confirm that different hidden fleets with the same evidence give identical views and identical AI decisions.
 
 In local multiplayer the cover screen replaces the board screen, so the previous player's ships are removed from the page rather than covered.
 
-Online, the server sends each player only `viewFor(match, seat)`. A hidden ship never reaches the opponent's browser, so browser tools cannot reveal it. In the other two modes the match runs in the browser itself. There the guarantee covers the interface and the AI, not somebody who inspects the page's memory.
+Online, the server sends each player only `viewFor(match, seat)`. While the match runs, a hidden ship never reaches the opponent's browser, so browser tools cannot reveal it. `winningFleet` is empty until there is a winner. It never holds the fleet of a loser, not even of one who gave up. In the other two modes the match runs in the browser itself. There the guarantee covers the interface and the AI, not somebody who inspects the page's memory.
 
 ### Hard AI
 
-For each surviving ship, `densityWeights` goes through every legal position and discards those that cross a miss, a wreck or shaded water, or that would touch another hit. Each remaining position adds weight to its untouched cells. When a ship is burning, only positions covering a hit count, and each extra hit explained multiplies the weight by 20, which makes the AI follow a line.
+For each surviving ship, `densityWeights` goes through every legal position and discards those that cross a miss, a wreck or closed water, or that would touch another hit. Each remaining position adds weight to its open cells. When a ship is burning, only positions covering a hit count, and each extra hit explained multiplies the weight by 20, which makes the AI follow a line.
 
 ## Match flow
 
@@ -98,7 +100,7 @@ Connection <-- /api/ws --> two seats <-- /api/ws --> Connection
 
 **Protocol.** `protocol.ts` defines every message. Browsers send `create`, `join`, `resume`, `deploy`, `fire`, `rematch` and `leave`. The server answers with `seated`, `room`, `refused` and `beat`. A `room` message always carries the whole situation as that player may see it, so a lost message cannot leave two screens out of step.
 
-**Referee.** A `Room` consists of two seats. Each records only its player's own choices: the fleet, the shots in order, the wish for a rematch. `standingOf` replays both records with the engine, and stage, turn and boards follow from that. Every action is checked: the sender has to hold the seat, have the turn and pick an untouched cell, and a fleet has to be complete and legal. Whatever does not fit is answered with the current situation. `Rooms` hands out codes and knows nothing about sockets, which is why the tests can play complete matches against it in memory.
+**Referee.** A `Room` consists of two seats. Each records only its player's own choices: the fleet, the shots in order, the wish for a rematch. `standingOf` replays both records with the engine, and stage, turn and boards follow from that. Every action is checked: the sender has to hold the seat, have the turn and pick an open cell, and a fleet has to be complete and legal. Whatever does not fit is answered with the current situation. `Rooms` hands out codes and knows nothing about sockets, which is why the tests can play complete matches against it in memory.
 
 **Trust.** `readClientMessage` turns anything malformed into `null`, which closes the connection. Messages are limited to 4 KB and to 5 per second after a burst of 20.
 
@@ -122,7 +124,7 @@ There the server is a function, which changes three things.
 - The cache may fail or forget without saying so. Whatever is written is therefore read once more, and a seat that has gone missing is written again.
 - Every 15 seconds a server repeats that its players are present. Its word counts for 45 seconds, so the others notice when a server and its player vanish together.
 
-Shared seats leave the cache two hours after their last change at the latest.
+Shared seats leave the cache two hours after their last change at the latest. A seat can therefore outlive an update of the server. If it records a shot that the rules no longer allow, the replay leaves that shot out.
 
 **Sudden sleep.** When the last connection of a copy closes, Vercel puts the copy to sleep, even in the middle of a sentence. So `sockets.ts` lets go of a connection only after the other copies have been told.
 
@@ -169,7 +171,7 @@ The **Reduced** effects setting follows the system preference on first visit. It
 
 | Area | What is checked |
 |---|---|
-| Engine and AI | Placement, both fleets, attacks, turn order, win conditions, AI strength and fairness |
+| Engine and AI | Placement, both fleets, attacks, closed water, turn order, win conditions, AI strength and fairness |
 | Match flow | `gameStore` in all three modes with fake timers. The online part plays against the real `Rooms` |
 | Server | Joining, reconnecting, leaving, rematches, illegal moves, limits, and that no message carries a hidden ship |
 | Several servers | Whole matches between servers that vanish at random and a shared memory that fails, without a lost or doubled shot |

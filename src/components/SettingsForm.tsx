@@ -43,7 +43,7 @@ export function SettingsForm({ rules = false }: { rules?: boolean }) {
           <h2 className="text-lg font-semibold">Rules</h2>
           <Switch
             label="Ships may not touch"
-            hint="Traditional spacing: at least one cell of open water around every ship, corners included. Applies from the next match."
+            hint="Traditional spacing: at least one cell of open water around every ship, corners included. Once a ship sinks, that water is closed to fire. Applies from the next match."
             checked={noTouching}
             onChange={(value) => update({ noTouching: value })}
           />

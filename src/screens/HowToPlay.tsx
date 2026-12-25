@@ -12,13 +12,14 @@ const LEGEND: readonly { state: PublicCell; name: string; text: string }[] = [
   { state: 'miss', name: 'Miss', text: 'Open water.' },
   { state: 'hit', name: 'Hit', text: 'A ship is damaged here.' },
   { state: 'sunk', name: 'Sunk', text: 'Every cell of the ship is hit.' },
+  { state: 'closed', name: 'Closed', text: 'Next to a wreck. Nobody can fire here.' },
 ];
 
 const STEPS = [
   ['Deploy', 'Drag each ship onto the grid, or select it and pick a cell. Press R or use Rotate to turn it. Ships stay inside the grid and, by default, keep one clear cell around them.'],
   ['Take turns', 'Call a coordinate such as C5. Columns run A to J and rows run 1 to 10. Every hit earns another shot, so you keep firing until you miss. Then the turn passes.'],
-  ['Read the water', 'Hits line up along a ship. Once a ship is sunk its outline appears, and water that cannot hold another ship is shaded.'],
-  ['Win', 'Destroy all ten enemy ships before yours are lost.'],
+  ['Read the water', 'Hits line up along a ship. Once it sinks its outline appears, and the wreck and every cell around it are closed. No other ship can lie there, so neither side can fire there again.'],
+  ['Win', 'Destroy all ten enemy ships before yours are lost. The loser then gets to see where the winner had hidden the rest.'],
   ['Play online', `Open a room and send its link or code to your opponent on another computer. If a connection drops, the match waits ${RETURN_MINUTES} minutes for that player to return.`],
 ] as const;
 

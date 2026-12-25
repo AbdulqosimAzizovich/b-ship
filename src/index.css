@@ -215,6 +215,25 @@
 .mark-in {
   animation: mark-in 320ms var(--ease-out-expo);
 }
+/* The water around a wreck closes once the smoke has lifted. */
+@keyframes close-in {
+  from {
+    opacity: 0;
+  }
+}
+.close-in {
+  animation: close-in 600ms var(--ease-out-expo) 500ms backwards;
+}
+/* An enemy ship nobody had found, once the match is over. */
+@keyframes surface {
+  from {
+    opacity: 0;
+    filter: brightness(2.4) blur(4px);
+  }
+}
+.surface {
+  animation: surface 700ms var(--ease-out-expo) calc(1.7s + var(--place, 0) * 0.13s) backwards;
+}
 @keyframes ember {
   50% {
     opacity: 0.55;
@@ -250,7 +269,7 @@
   animation: shake 340ms ease-out;
 }
 
-[data-effects='reduced'] :is(.radar-sweep, .radar-blip, .ember, .mark-in, .reticle-lock, .shake) {
+[data-effects='reduced'] :is(.radar-sweep, .radar-blip, .ember, .mark-in, .close-in, .surface, .reticle-lock, .shake) {
   animation: none;
 }
 [data-effects='reduced'] .radar-blip {

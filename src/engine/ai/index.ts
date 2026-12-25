@@ -8,7 +8,7 @@ export function targetWeights(view: PublicBoardView, difficulty: Difficulty, rul
     case 'easy':
       return uniformWeights(view);
     case 'medium':
-      return adjacentWeights(view, rules);
+      return adjacentWeights(view);
     case 'hard':
       return densityWeights(view, rules);
   }

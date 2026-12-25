@@ -42,7 +42,8 @@ export interface MatchRules {
   readonly noTouching: boolean;
 }
 
-export type PublicCell = 'unknown' | 'miss' | 'hit' | 'sunk';
+/** closed: untouched water around a wreck, where nobody can fire any more. Only an unknown cell can be attacked. */
+export type PublicCell = 'unknown' | 'miss' | 'hit' | 'sunk' | 'closed';
 
 /** Everything an opponent is allowed to know about a board. */
 export interface PublicBoardView {
@@ -74,4 +75,6 @@ export interface MatchView {
   readonly own: Board;
   /** The opponent's waters, as far as the viewer's shots have revealed them. */
   readonly enemy: PublicBoardView;
+  /** Where the winner's ships lay, so the loser can see what they missed. Empty until the match is over. */
+  readonly winningFleet: readonly Placement[];
 }
