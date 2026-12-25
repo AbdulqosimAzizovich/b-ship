@@ -13,6 +13,8 @@ const RULES: MatchRules = { fleet: 'patrol', noTouching: true };
 const MINUTE = 60_000;
 /** Long enough for a server to notice what another one did. */
 const NEWS = 1_100;
+/** Long enough for it to look at the seats of its own players as well. */
+const ROUND = 16_000;
 
 /** Shared memory that takes a different time for every answer, and keeps copies rather than the objects themselves. */
 class SharedMemory implements Store {
@@ -71,6 +73,10 @@ class Player {
 let memory: SharedMemory;
 const newServer = () => new Rooms(() => [], memory);
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+/** Waits for news the way a browser does, which offers nothing before it has heard of it. */
+const until = async (isSo: () => boolean) => {
+  for (let i = 0; i < 60 && !isSo(); i++) await wait(NEWS);
+};
 const fleetOf = (seed: number) => randomFleet(createRng(seed), RULES);
 
 beforeEach(() => {
@@ -83,10 +89,10 @@ afterEach(() => vi.useRealTimers());
 async function engage(here = newServer(), there = newServer()) {
   const host = await new Player(here).say({ type: 'create', name: 'Ali', rules: RULES });
   const guest = await new Player(there).say({ type: 'join', name: 'Vali', code: host.ticket.code });
-  await wait(NEWS);
+  await until(() => host.room.stage === 'deploy');
   await host.say({ type: 'deploy', fleet: fleetOf(1) });
   await guest.say({ type: 'deploy', fleet: fleetOf(2) });
-  await wait(NEWS);
+  await until(() => host.room.stage === 'battle' && guest.room.stage === 'battle');
   return [host, guest] as [Player, Player];
 }
 
@@ -148,11 +154,20 @@ describe('players on two servers', () => {
     await wait(NEWS);
     for (const player of [one, two]) expect(player.room).toMatchObject({ stage: 'deploy', ready: false, fleet: [], match: null });
   });
+  it('may think for as long as they like', async () => {
+    const players = await engage();
+    const heard = players.map(({ updates }) => updates.length);
+    await wait(10 * MINUTE);
+    players.forEach(({ updates, closed }, i) => {
+      expect(closed).toBe(false);
+      expect(updates.slice(heard[i]).every(({ room }) => room.stage === 'battle' && room.rival!.state === 'present')).toBe(true);
+    });
+  });
   it('cannot both take the last seat', async () => {
     const host = await new Player(newServer()).say({ type: 'create', name: 'Ali', rules: RULES });
     const rivals = [new Player(newServer()), new Player(newServer())];
     await Promise.all(rivals.map((player, i) => player.say({ type: 'join', name: `Guest ${i}`, code: host.ticket.code })));
-    await wait(NEWS * 12);
+    await wait(ROUND);
     const seated = rivals.filter(({ closed }) => !closed);
     expect(seated).toHaveLength(1);
     expect(rivals.find(({ closed }) => closed)!.refusal).toBe('room-full');
@@ -198,7 +213,7 @@ describe('a player who changes servers', () => {
   it('has the old window closed', async () => {
     const [host, guest] = await engage();
     const window2 = await new Player(newServer()).say({ type: 'resume', ...guest.ticket });
-    await wait(NEWS * 12);
+    await wait(ROUND);
     expect([guest.refusal, guest.closed, window2.closed]).toEqual(['replaced', true, false]);
     expect(host.room.rival).toMatchObject({ state: 'present' });
   });
@@ -242,6 +257,22 @@ describe('a server that vanishes', () => {
     expect(back.map(({ room }) => room.match)).toEqual([host.room.match, guest.room.match]);
     expect(back.map(({ room }) => room.fleet)).toEqual([fleetOf(1), fleetOf(2)]);
   });
+  it('cannot hide that its player has gone too', async () => {
+    const [host, guest] = await engage();
+    guest.server.close();
+    await wait(25_000);
+    expect(host.room.rival).toMatchObject({ state: 'present' });
+    await wait(25_000);
+    expect(host.room).toMatchObject({ stage: 'battle', rival: { state: 'away' } });
+    // The invitation still leads back to the seat.
+    const { code, token } = guest.ticket;
+    const back = await new Player(newServer()).say({ type: 'join', name: 'Vali', code, token });
+    await wait(NEWS);
+    expect([back.room.seat, back.room.stage, host.room.rival!.state]).toEqual([1, 'battle', 'present']);
+    back.server.close();
+    await wait((RETURN_MINUTES + 1) * MINUTE);
+    expect(host.room).toMatchObject({ stage: 'over', match: { winner: 0 }, rival: { state: 'gone' } });
+  });
   it('does not keep a player from losing a match they do not return to', async () => {
     const [host, guest] = await engage();
     await guest.hangUp();
@@ -263,8 +294,9 @@ describe('the shared memory', () => {
     const shooter = [host, guest].find(({ room }) => room.match!.turn === room.seat)!;
     const other = [host, guest].find((player) => player !== shooter)!;
     while (shooter.room.match!.turn === shooter.room.seat) await shoot(shooter, rng);
-    await wait(NEWS * 5);
+    await wait(NEWS * 20);
     expect(recorded(other)[0]).toBe(0);
+    expect(other.room.rival!.state).toBe('present');
     memory.online = true;
     await wait(NEWS * 12);
     expect(recorded(other)[0]).toBe(recorded(shooter)[1]);
@@ -273,7 +305,7 @@ describe('the shared memory', () => {
   it('may forget everything while somebody is still there', async () => {
     const [host, guest] = await engage();
     memory.entries.clear();
-    await wait(NEWS * 12);
+    await wait(ROUND);
     const back = await new Player(newServer()).say({ type: 'resume', ...guest.ticket });
     expect(back.room.match).toEqual(guest.room.match);
     expect(host.room.stage).toBe('battle');

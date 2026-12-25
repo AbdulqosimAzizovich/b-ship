@@ -41,6 +41,8 @@ export class Connection {
 
   constructor(private readonly handlers: Handlers) {
     window.addEventListener('online', this.hurry);
+    window.addEventListener('pagehide', this.pause);
+    window.addEventListener('pageshow', this.hurry);
     this.dial();
   }
 
@@ -55,6 +57,8 @@ export class Connection {
 
   close(): void {
     window.removeEventListener('online', this.hurry);
+    window.removeEventListener('pagehide', this.pause);
+    window.removeEventListener('pageshow', this.hurry);
     clearTimeout(this.retry);
     this.hangUp();
   }
@@ -119,12 +123,22 @@ export class Connection {
 
   private drop(): void {
     if (this.next?.readyState === WebSocket.OPEN) return this.change(true);
-    this.hangUp();
-    if (!this.handlers.down()) return this.close();
+    if (!this.pause()) return;
     this.retry = window.setTimeout(() => this.dial(), Math.min(RETRY_LONGEST, RETRY_FIRST * 2 ** this.failures++));
   }
 
-  /** The device is back on a network, so there is no point in waiting out the pause. */
+  /**
+   * Hangs up for the time being, and tells whether it is worth calling back. Also done when the player goes to
+   * another page: the browser may keep this one for its Back button, line and all, and they would look present.
+   */
+  private readonly pause = (): boolean => {
+    this.hangUp();
+    const goesOn = this.handlers.down();
+    if (!goesOn) this.close();
+    return goesOn;
+  };
+
+  /** The device is back on a network, or the player back on the page, so there is no point in waiting any longer. */
   private readonly hurry = () => {
     if (this.socket) return;
     clearTimeout(this.retry);

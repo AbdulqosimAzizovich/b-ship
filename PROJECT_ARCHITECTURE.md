@@ -102,7 +102,7 @@ Connection <-- /api/ws --> two seats <-- /api/ws --> Connection
 
 **Trust.** `readClientMessage` turns anything malformed into `null`, which closes the connection. Messages are limited to 4 KB and to 5 per second after a burst of 20.
 
-**Lost connections.** Each player holds a secret token for their seat. `Connection` notices silence, because the server speaks at least every 15 seconds, then calls back and presents the token. The seat is kept for three minutes. The tab's own storage keeps the token through a reload, and a copy in the browser lets a closed tab return through the invitation.
+**Lost connections.** Each player holds a secret token for their seat. `Connection` notices silence, because the server speaks at least every 15 seconds, then calls back and presents the token. The seat is kept for three minutes. The tab's own storage keeps the token through a reload, and a copy in the browser lets a closed tab return through the invitation. When the player goes to another page, `Connection` hangs up by itself and calls again on their return: browsers keep such a page for the Back button, line and all, so the player would still look present.
 
 **One address.** The page always connects to the address it came from. `server/index.ts` serves the built game and the WebSocket on one port. The same rooms run inside the Vite development server through the `referee` plugin in `vite.config.ts`.
 
@@ -112,7 +112,7 @@ On a server of its own, rooms live in memory. Nothing is stored on disk, and no 
 
 ### On Vercel
 
-There the server is a function, which changes two things.
+There the server is a function, which changes three things.
 
 **Several servers.** Vercel starts and stops copies of the function as it likes, so two opponents can be connected to different ones. The copies share the seats through a `Store`, for which `server/vercel.ts` uses Vercel's Runtime Cache:
 
@@ -120,8 +120,11 @@ There the server is a function, which changes two things.
 - Only the server a player is connected to writes that player's seat. Because the match follows from the two seats, two servers never have to agree on anything else.
 - When a player connects again, the seat gets a later `claim`. The copy with the latest claim counts, so an old connection has no say any more.
 - The cache may fail or forget without saying so. Whatever is written is therefore read once more, and a seat that has gone missing is written again.
+- Every 15 seconds a server repeats that its players are present. Its word counts for 45 seconds, so the others notice when a server and its player vanish together.
 
 Shared seats leave the cache two hours after their last change at the latest.
+
+**Sudden sleep.** When the last connection of a copy closes, Vercel puts the copy to sleep, even in the middle of a sentence. So `sockets.ts` says at the start of each connection that there will be work after its end, namely telling the others.
 
 **Five minutes.** Vercel cuts every connection after that time. From minute four, `sockets.ts` marks its beats with `renew`. `Connection` then opens a second line and changes over when no shot is in the air. The first line stays until the second is answered, so neither player notices.
 

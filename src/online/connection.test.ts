@@ -101,6 +101,34 @@ describe('a line that drops', () => {
   });
 });
 
+describe('a page that is left', () => {
+  const leave = () => window.dispatchEvent(new Event('pagehide'));
+  const comeBack = () => window.dispatchEvent(new Event('pageshow'));
+
+  it('hangs up, and calls again only when the Back button brings it up', () => {
+    leave();
+    expect([downs, lines[0]!.readyState]).toEqual([1, 3]);
+    vi.advanceTimersByTime(60_000);
+    expect(lines).toHaveLength(1);
+    comeBack();
+    lines[1]!.answerCall();
+    expect(lines[1]!.said).toEqual([greeting]);
+    comeBack();
+    expect(lines).toHaveLength(2);
+  });
+  it('keeps no spare line open either', () => {
+    lines[0]!.tell({ type: 'beat', renew: true });
+    lines[1]!.answerCall();
+    leave();
+    expect(lines.map(({ readyState }) => readyState)).toEqual([3, 3]);
+  });
+  it('has nothing more to do with a line that was given up', () => {
+    connection.close();
+    comeBack();
+    expect(lines).toHaveLength(1);
+  });
+});
+
 describe('a line the host is about to cut', () => {
   const settle = () => vi.advanceTimersByTime(3_000);
   const askToRenew = () => lines[0]!.tell({ type: 'beat', renew: true });

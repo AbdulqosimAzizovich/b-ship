@@ -28,9 +28,8 @@ export interface Seat {
   /** Proves who the seat belongs to. */
   readonly token: string;
   readonly name: string;
-  /** away: the connection dropped. gone: the player left for good. */
-  readonly state: 'present' | 'away' | 'gone';
-  readonly since: number;
+  /** Until when the player counts as present. From then on they have a few minutes to come back. */
+  readonly until: number;
   /** When the player last did something. */
   readonly acted: number;
   /** When the current connection took the seat. The latest one holds it. */
@@ -56,8 +55,12 @@ export interface Standing {
   readonly steps: readonly { readonly match: Match; readonly shot?: FiredShot }[];
 }
 
-export const isGone = (seat: Seat | null, now: number): boolean =>
-  !seat || seat.state === 'gone' || (seat.state === 'away' && now >= seat.since + minutes(RETURN_MINUTES));
+export const isPresent = (seat: Seat | null, now: number): boolean => seat !== null && now < seat.until;
+
+/** When a seat is given up unless its player is heard of before. */
+export const endOf = (seat: Seat): number => seat.until + minutes(RETURN_MINUTES);
+
+export const isGone = (seat: Seat | null, now: number): boolean => !seat || now >= endOf(seat);
 
 /** Of two copies of a seat, tells whether the first is the one that counts. */
 export function isNewer(copy: Seat, than: Seat | null): boolean {
@@ -116,7 +119,8 @@ export function choiceOf(
     case 'rematch':
       return stage === 'over' && !isGone(seats[opponentOf(index)], now) ? { again: true } : null;
     case 'leave':
-      return { state: 'gone', since: now };
+      // So long ago that there is no coming back.
+      return { until: 0 };
     default:
       return null;
   }
@@ -135,6 +139,7 @@ export function viewOf(
   const stage = step < steps.length - 1 ? 'battle' : standing.stage;
   const isReady = (seat: Seat) => (stage === 'over' ? seat.again : stage === 'deploy' && hasPlaced(seat, round));
   const gone = isGone(other, now);
+  const state = gone ? 'gone' : isPresent(other, now) ? 'present' : 'away';
   return {
     code,
     stage,
@@ -145,7 +150,7 @@ export function viewOf(
     fleet: stage !== 'lobby' && hasPlaced(own, round) ? own.fleet : [],
     rival: other && {
       name: other.name,
-      state: gone ? 'gone' : other.state,
+      state,
       ready: !gone && isReady(other),
     },
     match: steps[step] ? viewFor(steps[step].match, index) : null,

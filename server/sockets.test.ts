@@ -81,7 +81,8 @@ it('asks for a new connection before the host would cut this one, then ends it i
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   try {
     const works: Promise<void>[] = [];
-    await start({ limit: 300, finish: (work) => works.push(work) });
+    let isFinished = false;
+    await start({ limit: 300, finish: (work) => works.push(work.then(() => void (isFinished = true))) });
     const player = await dial();
     player.say(create);
     await player.hear('seated');
@@ -89,6 +90,8 @@ it('asks for a new connection before the host would cut this one, then ends it i
     const asked: number[] = [];
     let seconds = 0;
     while (player.socket.readyState === WebSocket.OPEN && seconds < 600) {
+      // The host knows from the start that there is work to wait for.
+      expect([works.length, isFinished]).toEqual([1, false]);
       const before = player.heard.length;
       vi.advanceTimersByTime(BEAT_SECONDS * 1000);
       seconds += BEAT_SECONDS;
@@ -98,7 +101,6 @@ it('asks for a new connection before the host would cut this one, then ends it i
     }
     expect(asked).toEqual([255, 270]);
     expect([seconds, await player.closed]).toEqual([285, 1006]);
-    expect(works).toHaveLength(1);
     await works[0];
   } finally {
     vi.useRealTimers();

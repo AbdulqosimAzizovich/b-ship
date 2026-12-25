@@ -1,4 +1,3 @@
-import { AsyncResource } from 'node:async_hooks';
 import type { Server } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { BEAT_SECONDS, SOCKET_PATH, type ServerMessage } from '../src/online/protocol';
@@ -22,7 +21,7 @@ export interface Host {
   readonly store?: Store;
   /** Seconds after which every connection is cut. */
   readonly limit?: number;
-  /** Keeps the server awake for work that outlasts the last connection. */
+  /** Keeps the server awake until a connection is over and everything it left to do is done. */
   readonly finish?: (work: Promise<void>) => void;
 }
 
@@ -59,11 +58,9 @@ export function attachRooms(server: Server, { origins, store, limit = Infinity, 
       if (isBinary || allowance < 0) socket.close(1008);
       else conversation.receive(String(data));
     });
-    // A host that counts work by request has to see that this work belongs to the one that opened the connection.
-    socket.on('close', AsyncResource.bind(() => {
-      const work = conversation.end();
-      finish?.(work);
-    }));
+    const work = new Promise<void>((resolve) => socket.on('close', () => resolve(conversation.end())));
+    // The host has to know from the start. When the connection has closed, it may put the server to sleep at once.
+    finish?.(work);
     // A broken frame ends the connection by itself; without a listener it would end the server too.
     socket.on('error', () => {});
   });

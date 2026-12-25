@@ -1,10 +1,10 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { opponentOf, type MatchRules, type PlayerIndex } from '../src/engine';
 import {
-  CODE_ALPHABET, CODE_LENGTH, RETURN_MINUTES, readClientMessage,
+  CODE_ALPHABET, CODE_LENGTH, readClientMessage,
   type ClientMessage, type FiredShot, type Refusal, type ServerMessage,
 } from '../src/online/protocol';
-import { choiceOf, isGone, isNewer, minutes, standingOf, viewOf, type Charter, type Seat, type Standing } from './room';
+import { choiceOf, endOf, isGone, isNewer, isPresent, minutes, standingOf, viewOf, type Charter, type Seat, type Standing } from './room';
 import { BRISK, insist, readCopy, writeCopy, type Copy, type Store } from './store';
 
 /** A room nobody has acted in for this long is closed. */
@@ -12,8 +12,10 @@ const IDLE_MINUTES = 60;
 const MAX_ROOMS = 1000;
 /** How often a server looks for news from an opponent connected to another one, in milliseconds. */
 const LOOK_EVERY = 1_000;
-/** Only every so many looks take in the seats held here, to see that their copies are still there. */
-const LOOK_AT_OWN = 10;
+/** After so many looks, a server says once more that the players connected to it are present. */
+const VOUCH_AFTER = 15;
+/** How long its word counts, in milliseconds. A server that stops cannot say that its players are gone. */
+const WORD_COUNTS = 45_000;
 const PLAYERS = [0, 1] as const;
 
 /** The server's end of one player's connection, whatever carries it. */
@@ -44,7 +46,7 @@ class Room {
   private readonly lines: [Line | null, Line | null] = [null, null];
   /** Seats whose player is connected here, until everybody has heard the last of it. Only their copies are written here. */
   private readonly ours: [boolean, boolean];
-  /** Rings when an absent player's time runs out, or everybody's. */
+  /** Rings when a player's time runs out, or everybody's. */
   private alarm?: ReturnType<typeof setTimeout>;
   private readonly watch?: ReturnType<typeof setInterval>;
   private looks = 0;
@@ -75,7 +77,7 @@ class Room {
   }
 
   isEmpty(index: PlayerIndex): boolean {
-    return this.seats[index]?.state !== 'present';
+    return !isPresent(this.seats[index], Date.now());
   }
 
   /** Gives a free seat to a new player. Returns which one, or null when there is none. */
@@ -86,7 +88,7 @@ class Room {
     const index = isGone(this.seats[0], now) ? 0 : 1;
     const other = this.seats[opponentOf(index)];
     this.write(index, {
-      token: randomUUID(), name: name || `Player ${index + 1}`, state: 'present', since: now, acted: now,
+      token: randomUUID(), name: name || `Player ${index + 1}`, until: this.wordUntil(now), acted: now,
       claim: this.nextClaim(index, now), version: 0,
       // A new opponent means a new round, so ships placed against the last one are taken back.
       round: other ? other.round + 1 : 0, fleet: [], shots: [], again: false,
@@ -97,7 +99,7 @@ class Room {
   /** Returns a seat to its owner. */
   reclaim(index: PlayerIndex): void {
     const now = Date.now();
-    this.write(index, { ...this.seats[index]!, state: 'present', since: now, claim: this.nextClaim(index, now), version: 0 });
+    this.write(index, { ...this.seats[index]!, until: this.wordUntil(now), claim: this.nextClaim(index, now), version: 0 });
   }
 
   /** Puts a connection in the seat it has just claimed. It hears nothing before it is welcomed. */
@@ -136,7 +138,7 @@ class Room {
         this.ours[index] = false;
         await insist(() => this.share(index));
       }
-      if (holds(line, this.seats[index])) this.change(index, { state: 'away', since: Date.now() });
+      if (holds(line, this.seats[index])) this.change(index, { until: Date.now() });
     }
     if (!this.store) return;
     // The other servers may still have to hear of it, and of what the player did last.
@@ -205,6 +207,11 @@ class Room {
     return Math.max(...this.seats.map((seat) => seat?.acted ?? 0)) + minutes(IDLE_MINUTES);
   }
 
+  /** How long a player connected here counts as present if this server says no more. On its own, it always notices them leave. */
+  private wordUntil(now: number): number {
+    return this.store ? now + WORD_COUNTS : Infinity;
+  }
+
   /** Later than any claim made before, even if another server's clock runs ahead. */
   private nextClaim(index: PlayerIndex, now: number): number {
     return Math.max(now, (this.seats[index]?.claim ?? 0) + 1);
@@ -216,18 +223,25 @@ class Room {
   }
 
   private change(index: PlayerIndex, change: Partial<Seat>): void {
+    this.revise(index, change);
+    this.report();
+  }
+
+  private revise(index: PlayerIndex, change: Partial<Seat>): void {
     const seat = this.seats[index]!;
     this.write(index, { ...seat, ...change, version: seat.version + 1 });
-    this.report();
     void this.share(index);
   }
 
   /** Looks for news from other servers, as long as there is somebody here to tell. */
   private async lookAround(): Promise<void> {
-    if (this.looking || !this.lines.some(Boolean)) return;
+    const here = PLAYERS.filter((index) => this.lines[index]);
+    if (!here.length) return;
+    if (++this.looks % VOUCH_AFTER === 0) for (const index of here) this.revise(index, { until: this.wordUntil(Date.now()) });
+    if (this.looking) return;
     this.looking = true;
-    const all = this.looks++ % LOOK_AT_OWN === 0 || !(await this.errands);
-    await this.share(...PLAYERS.filter((index) => all || !this.lines[index]));
+    const isInStep = await this.errands;
+    await this.share(...PLAYERS.filter((index) => !isInStep || !this.lines[index]));
     this.looking = false;
   }
 
@@ -238,9 +252,14 @@ class Room {
     const standing = this.standing(now);
     for (const index of PLAYERS) this.tell(index, standing, now, index === sync);
 
-    const returns = this.seats.flatMap((seat) => (seat?.state === 'away' && !isGone(seat, now) ? [seat.since + minutes(RETURN_MINUTES)] : []));
+    // For players who are not connected here, time alone can make a difference.
+    const turns = PLAYERS.flatMap((index) => {
+      const seat = this.seats[index];
+      if (!seat || this.lines[index] || isGone(seat, now)) return [];
+      return isPresent(seat, now) ? seat.until : endOf(seat);
+    });
     clearTimeout(this.alarm);
-    this.alarm = setTimeout(() => this.report(), Math.min(this.idleEnd, ...returns) - now);
+    this.alarm = setTimeout(() => this.report(), Math.min(this.idleEnd, ...turns) - now);
   }
 
   private tell(index: PlayerIndex, standing: Standing, now: number, sync: boolean): void {
