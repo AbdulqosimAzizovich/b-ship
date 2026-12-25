@@ -1,14 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createServer } from 'node:http';
-import { getCache, waitUntil } from '@vercel/functions';
+import { getCache } from '@vercel/functions';
 import { attachRooms } from './sockets';
 
 /*
  * The referee as a Vercel Function. The build puts it into dist-server, and api/ws.js hands it to Vercel.
  *
- * Vercel sends the pages itself. It runs as many copies of this server as it sees fit, stops them
- * when it likes and cuts every connection after five minutes. So the rooms are kept in its shared
- * cache, and players change to a new connection in time.
+ * Vercel sends the pages itself. It runs as many copies of this server as it sees fit, stops each one
+ * as soon as nobody is connected to it and cuts every connection after five minutes. So the rooms are
+ * kept in its shared cache, and players change to a new connection in time.
  */
 
 /** Seconds. The most the free plan allows, and what every plan gives without asking. */
@@ -32,7 +32,6 @@ attachRooms(server, {
     set: (key, value) => inRequest(() => cache.set(key, value, { ttl: KEEP })),
   },
   limit: LONGEST_CONNECTION,
-  finish: waitUntil,
 });
 
 export default server;

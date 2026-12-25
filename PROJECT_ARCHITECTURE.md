@@ -124,7 +124,7 @@ There the server is a function, which changes three things.
 
 Shared seats leave the cache two hours after their last change at the latest.
 
-**Sudden sleep.** When the last connection of a copy closes, Vercel puts the copy to sleep, even in the middle of a sentence. So `sockets.ts` says at the start of each connection that there will be work after its end, namely telling the others.
+**Sudden sleep.** When the last connection of a copy closes, Vercel puts the copy to sleep, even in the middle of a sentence. So `sockets.ts` lets go of a connection only after the other copies have been told.
 
 **Five minutes.** Vercel cuts every connection after that time. From minute four, `sockets.ts` marks its beats with `renew`. `Connection` then opens a second line and changes over when no shot is in the air. The first line stays until the second is answered, so neither player notices.
 

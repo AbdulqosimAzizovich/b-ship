@@ -1,10 +1,12 @@
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { WebSocket } from 'ws';
+import type { AddressInfo, Socket } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket, type ClientOptions } from 'ws';
 import { BEAT_SECONDS, SOCKET_PATH, type ClientMessage, type ServerMessage } from '../src/online/protocol';
+import { isGone, isPresent } from './room';
 import { attachRooms, type Host } from './sockets';
+import { readCopy, type Store } from './store';
 
 /* The rooms behind real connections. What happens inside a room is covered by rooms.test.ts. */
 
@@ -26,8 +28,8 @@ afterEach(stop);
 
 const address = (scheme: string, path = '') => `${scheme}://127.0.0.1:${(server.address() as AddressInfo).port}${path}`;
 
-async function dial() {
-  const socket = new WebSocket(address('ws', SOCKET_PATH));
+async function dial(options?: ClientOptions) {
+  const socket = new WebSocket(address('ws', SOCKET_PATH), options);
   dialled.push(socket);
   const heard: ServerMessage[] = [];
   const closed = new Promise<number>((resolve) => socket.on('close', resolve));
@@ -76,13 +78,44 @@ it('hangs up on floods, oversized and binary messages, and keeps serving everybo
   expect((await honest.hear('seated')).origins).toEqual(['http://192.168.1.5:3000']);
 });
 
-it('asks for a new connection before the host would cut this one, then ends it in good order', async () => {
+describe('on a host that stops a server without connections', () => {
+  /** Shared memory that takes its time. */
+  const entries = new Map<string, unknown>();
+  const later = (work: () => unknown) => new Promise((resolve) => setTimeout(() => resolve(work()), 20));
+  const store: Store = { get: (key) => later(() => entries.get(key)), set: (key, value) => later(() => entries.set(key, value)) };
+  type Caller = Awaited<ReturnType<typeof dial>>;
+
+  it.each<[string, (guest: Caller) => void, 'gone' | 'away']>([
+    ['leaves', ({ say, socket }) => (say({ type: 'leave' }), socket.close()), 'gone'],
+    ['closes the page', ({ socket }) => socket.close(1001), 'away'],
+    ['hangs up without a word', ({ socket }) => (socket as unknown as { _socket: Socket })._socket.end(), 'away'],
+    ['no longer answers', () => vi.advanceTimersByTime(2 * BEAT_SECONDS * 1000), 'away'],
+  ])('lets nobody go before the other servers can know: a player who %s', async (_, go, state) => {
+    await stop();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await start({ store });
+      const host = await dial();
+      host.say(create);
+      const { code } = await host.hear('seated');
+      const guest = await dial({ autoPong: false });
+      guest.say({ type: 'join', name: 'Vali', code });
+      await guest.hear('room');
+      go(guest);
+      await guest.closed;
+      const { seat } = (await readCopy(store, code, 1))!;
+      expect([isPresent(seat, Date.now()), isGone(seat, Date.now())]).toEqual([false, state === 'gone']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+it('asks for a new connection before the host would cut this one', async () => {
   await stop();
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
   try {
-    const works: Promise<void>[] = [];
-    let isFinished = false;
-    await start({ limit: 300, finish: (work) => works.push(work.then(() => void (isFinished = true))) });
+    await start({ limit: 300 });
     const player = await dial();
     player.say(create);
     await player.hear('seated');
@@ -90,8 +123,6 @@ it('asks for a new connection before the host would cut this one, then ends it i
     const asked: number[] = [];
     let seconds = 0;
     while (player.socket.readyState === WebSocket.OPEN && seconds < 600) {
-      // The host knows from the start that there is work to wait for.
-      expect([works.length, isFinished]).toEqual([1, false]);
       const before = player.heard.length;
       vi.advanceTimersByTime(BEAT_SECONDS * 1000);
       seconds += BEAT_SECONDS;
@@ -101,7 +132,6 @@ it('asks for a new connection before the host would cut this one, then ends it i
     }
     expect(asked).toEqual([255, 270]);
     expect([seconds, await player.closed]).toEqual([285, 1006]);
-    await works[0];
   } finally {
     vi.useRealTimers();
   }
